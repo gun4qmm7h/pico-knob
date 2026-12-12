@@ -27,7 +27,7 @@ Disconnect USB before you touch the wires. Ribbon colors can be different on you
 |---|---|---|---|
 | Orange | screen RX | 1 | GP0 |
 | Yellow | screen TX | 2 | GP1 |
-| White | ground | 3 | GND |
+| White | ground | 38 or 3 | GND |
 | Grey | knob A | 4 | GP2 |
 | Purple | knob B | 5 | GP3 |
 | Green | knob push | 6 | GP4 |
@@ -36,19 +36,9 @@ Disconnect USB before you touch the wires. Ribbon colors can be different on you
 
 The view from **above** (the side with the chip), with the USB socket at the top:
 
-```text
-                     +------[ USB ]------+
-     orange  GP0   1 |o                 o| 40  VBUS  black (5 V)
-     yellow  GP1   2 |o                 o| 39
-     white   GND   3 |o                 o| 38
-     grey    GP2   4 |o                 o| 37
-     purple  GP3   5 |o                 o| 36
-     green   GP4   6 |o                 o| 35
-                     |        ...        |
-                     +-------------------+
-```
+![Wiring from the screen ribbon to the Pico 2 W](wiring.png)
 
-**From below, left and right are mirrored.** Black goes on the left and the six other wires go on the right. Keep bare wire ends away from the small test pads near the USB socket.
+**From below, left and right are mirrored.** The left and right sides of the picture swap places. Keep bare wire ends away from the small test pads near the USB socket.
 
 ## Setup
 
@@ -103,7 +93,7 @@ The script sends the song title, artist and length to [lrclib.net](https://lrcli
 
 | Problem | What to do |
 |---|---|
-| Screen stays black | Check the black (pin 40) and white (pin 3) wires. |
+| Screen stays black | Check the black (pin 40) and white (pin 38 or 3) wires. |
 | Knob does nothing | Check the 5 V wire, then grey, purple and green. |
 | Volume shows `VOL --` | Run `spicetify apply` and restart the script. |
 | Screen shows "Spotify is closed" | Open Spotify and play a song. |
