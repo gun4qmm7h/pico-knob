@@ -2,9 +2,10 @@
 
 A Raspberry Pi Pico 2 W with the screen and knob from an Ender 3 V2. It works as a USB media controller.
 
-- Turn the knob: PC volume.
-- Press the knob: play/pause.
-- The screen shows the current Spotify song.
+- Turn the knob to select Prev, Play/Pause, Next or Volume. Press to run it.
+- Select Volume and press: turning now changes Spotify's volume (`spotify.ps1` must run). Press again to leave.
+- The screen shows the Spotify cover art, song, time, Spotify volume and synced lyrics.
+- Lyrics come from lrclib.net. It receives the song title, artist and length.
 
 ## Wiring
 
@@ -18,7 +19,7 @@ Colours are for the stock ribbon cable. Check them with a multimeter first. Pin 
 | Grey | knob A | GP2 (4) |
 | Purple | knob B | GP3 (5) |
 | Green | knob press | GP4 (6) |
-| Blue | buzzer | GP5 (7) |
+| Blue | buzzer | not connected |
 | Black | 5V | VBUS (40) |
 
 ## Install
