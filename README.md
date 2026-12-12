@@ -12,7 +12,7 @@ Example screen, drawn by the program on a PC. The lyric lines are placeholder te
 - Takes its background color from the cover.
 - Turn the knob to select Prev, Play/Pause, Next or Volume. Press to run it.
 - The buttons control Spotify only, not YouTube or other players.
-- Select Volume and press: turning now changes Spotify's own volume. The bar goes from gray to white, and shows MAX at 100. Press again to leave.
+- Select Volume and press: turning now changes Spotify's own volume. The bar goes from gray to white. At 100 it turns green and shows MAX. Press again to leave.
 - Spotify's window does not come to the front when the volume changes.
 
 ## What you need
@@ -80,7 +80,13 @@ spicetify apply
 powershell -ExecutionPolicy Bypass -File spotify.ps1
 ```
 
-Leave the window open. Run one copy only.
+Leave the window open. A second copy stops with a message.
+
+To start the script when you sign in, press Win+R, type `shell:startup`, and make a shortcut there with this target (change the path):
+
+```text
+powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "C:\path\to\pico-knob\spotify.ps1"
+```
 
 ## How it works
 

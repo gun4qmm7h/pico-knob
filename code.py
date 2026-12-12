@@ -172,7 +172,9 @@ def draw_volume_overlay():
         text(300, 130, "PRESS TO EXIT", F8x16, THEME["secondary"])
     draw_text_block("number", (192, 84, 287, 147), [(192, 84, "--" if vol < 0 else "MAX" if vol == 100 else str(vol), F32x64, THEME["title"])])
     width = 0 if vol < 0 else (164 * vol + 50) // 100
-    color = mix(THEME["volume_low"], THEME["volume"], max(0, vol), 100)  # gray to white as it gets louder
+    color = mix(THEME["volume_low"], THEME["volume"], max(0, vol), 100)  # gray to white as it gets louder, green at MAX
+    if vol == 100:
+        color = THEME["progress"]
     if changed("volbar", (width, color)):
         bar(300, 104, 299 + width, 123, color)
         bar(300 + width, 104, 463, 123, THEME["volume_track"])

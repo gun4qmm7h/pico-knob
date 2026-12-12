@@ -292,7 +292,7 @@ $queue = New-Object System.Collections.Generic.Queue[string]
 $next = Get-Date
 $listener = New-Object System.Net.HttpListener
 $listener.Prefixes.Add('http://localhost:8766/')
-$listener.Start()
+try { $listener.Start() } catch { Write-Warning 'spotify.ps1 is already running.'; exit 1 }
 $accept = $listener.GetContextAsync()
 while ($true) {
     try {
