@@ -2,6 +2,10 @@
 
 A Spotify "now playing" screen and control knob. It uses a Raspberry Pi Pico 2 W and the screen and knob from a Creality Ender 3 V2 3D printer. It connects to a Windows PC with one USB cable.
 
+![Example screen playing a song](screen.png)
+
+Example screen, drawn by the program on a PC. The lyric lines are placeholder text.
+
 ## What it does
 
 - Shows the cover art, song, artist, time and synced lyrics. A rough cover appears first, then the sharp one.
