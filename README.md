@@ -38,11 +38,11 @@ Disconnect USB before you touch the wires. Ribbon colors can be different on you
 | Blue | buzzer | not connected | |
 | Black | 5 V | 40 | VBUS |
 
-The view from **above** (the side with the chip), with the USB socket at the top:
+Hold the Pico with the **USB socket at the top**. The picture shows both sides. Use the side that you see while you connect the wires.
 
-![Wiring from the screen ribbon to the Pico 2 W](wiring.png)
+![Wiring on the front and the back of the Pico 2 W, with the USB socket at the top](wiring.png)
 
-**From below, left and right are mirrored.** The left and right sides of the picture swap places. Keep bare wire ends away from the small test pads near the USB socket.
+Keep bare wire ends away from the small test pads near the USB socket.
 
 ## Setup
 
