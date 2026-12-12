@@ -76,12 +76,14 @@ def runs(colors):
             yield start, i, colors[start]
             start = i
 
-# The screen boots slower than the Pico: wait for its "OK" (or 10 s) before drawing.
-for _ in range(50):
+# The screen boots slower than the Pico: ask until it answers (or 10 s) before drawing.
+# This screen answers AA 00, without the "OK" that other firmware adds.
+for _ in range(100):
     send(b"\x00")
-    time.sleep(0.2)
-    if b"OK" in (uart.read(32) or b""):
+    time.sleep(0.1)
+    if b"\xaa\x00" in (uart.read(32) or b""):
         break
+time.sleep(0.3)
 
 send(b"\x34\x5A\xA5\x00")  # landscape, 480 x 272
 # What the screen must show.

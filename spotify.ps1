@@ -299,7 +299,7 @@ while ($true) {
         if (-not $port) {
             # 239A is the USB ID of CircuitPython.
             $dev = Get-CimInstance Win32_PnPEntity -Filter "PNPDeviceID LIKE '%VID_239A%' AND Name LIKE '%(COM%'" | Select-Object -First 1
-            if (-not $dev) { Start-Sleep 3; continue }
+            if (-not $dev) { Start-Sleep 1; continue }
             $port = New-Object System.IO.Ports.SerialPort ([regex]::Match($dev.Name, 'COM\d+').Value), 115200
             $port.DtrEnable = $true
             $port.WriteTimeout = 20000  # the Pico reads slowly while it draws
