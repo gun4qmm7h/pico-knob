@@ -13,15 +13,39 @@ def key(code):
     cc.send_report(bytes([code, 0]))
     cc.send_report(bytes([0, 0]))
 
-WHITE, GREY, DARK, GREEN, BLACK = 0xFFFF, 0xBDF7, 0x3186, 0x1DCA, 0x0000
 TAIL = b"\xCC\x33\xC3\x3C"
 def word(v): return bytes((v >> 8, v & 255))
-def send(*parts): uart.write(b"\xAA" + b"".join(parts) + TAIL)
+dirty = False  # drawn, but not yet shown
+def send(*parts):
+    global dirty
+    dirty = True
+    uart.write(b"\xAA" + b"".join(parts) + TAIL)
+
+def show():
+    """The screen can hold a small change back until this command (DWIN 0x3D)."""
+    global dirty
+    if dirty:
+        send(b"\x3D")
+        dirty = False
 def rect(x0, y0, x1, y1, color): send(b"\x05\x01", word(color), word(x0), word(y0), word(x1), word(y1))
-def text(x, y, s, size, fg=WHITE, bg=None):  # bg None: transparent
-    flags = size if bg is None else 0x40 | size
-    send(b"\x11", bytes((flags,)), word(fg), word(bg or 0), word(x), word(y), s.encode())
 def frame(x0, y0, x1, y1, color): send(b"\x05\x00", word(color), word(x0), word(y0), word(x1), word(y1))
+def text(x, y, s, size, color):  # transparent background
+    send(b"\x11", bytes((size,)), word(color), word(0), word(x), word(y), s.encode())
+
+def rgb(h): return ((h >> 8) & 0xF800) | ((h >> 5) & 0x07E0) | ((h >> 3) & 0x1F)
+
+# All colors, so a new theme is a new table.
+THEME = {
+    "gradient": True, "flat": rgb(0x0A0A0A),
+    "title": rgb(0xF5F5F5), "secondary": rgb(0x8C8C8C), "elapsed": rgb(0xBDBDBD), "lyric": rgb(0x1DB954),
+    "progress": rgb(0x1DB954), "paused": rgb(0x8C8C8C), "track": rgb(0x3F2733),
+    "button": rgb(0x2A1822), "icon": rgb(0xF5F5F5), "selected": rgb(0xF5F5F5), "selected_icon": rgb(0x0A0A0A),
+    "dim_button": rgb(0x121212), "dim_icon": rgb(0x3A3A3A),
+    "cover": rgb(0x181818), "cover_edge": rgb(0x262626),
+    "volume_low": rgb(0x5A5A5A), "volume": rgb(0xF5F5F5), "volume_track": rgb(0x3F2733),
+}
+# Screen font numbers, named by character size.
+F8x16, F10x20, F12x24, F14x28, F16x32, F32x64 = 1, 2, 3, 4, 5, 9
 
 def mix(top, bottom, i, n):
     """RGB565 color i of n steps from top to bottom."""
@@ -30,15 +54,6 @@ def mix(top, bottom, i, n):
         a, b = (top >> shift) & mask, (bottom >> shift) & mask
         out |= (a + (b - a) * i // n) << shift
     return out
-
-background = [BLACK, BLACK]  # top and bottom color, from the cover
-def paint(x0, y0, x1, y1):
-    """Fill an area with its part of the background gradient."""
-    y = y0
-    while y <= y1:
-        end = min(y1, y | 3)  # 4 px bands, the same ones on every repaint
-        rect(x0, y, x1, end, mix(background[0], background[1], y // 4, 67))
-        y = end + 1
 
 def wrap(s, n):
     """Split s into two lines of at most n characters, at a space when possible."""
@@ -69,127 +84,288 @@ for _ in range(50):
         break
 
 send(b"\x34\x5A\xA5\x00")  # landscape, 480 x 272
-BUTTONS = ("Prev", "Play", "Next", "Volume")
-selected, adjusting, playing = 1, False, False
+# What the screen must show.
+song = {"title": "", "artist": "", "playing": False, "pos": 0, "length": 0, "vol": -1, "lyric": "", "synced": True}
+background = [THEME["flat"], THEME["flat"]]  # top and bottom color, from the cover
+selected, adjusting, closed, has_art, stale = 1, False, False, False, True
+shown = {}  # what is on the screen now: draw only the difference
 
-def button_draw(i):
-    x = 16 + i * 114
-    label = "Pause" if i == 1 and playing else BUTTONS[i]
-    fill = None
-    if i == selected:
-        fill = WHITE if adjusting else GREEN  # white: the knob changes volume now
-    if fill is None:
-        paint(x, 216, x + 105, 259)
-        frame(x, 216, x + 105, 259, GREY)
-        text(x + 53 - len(label) * 6, 226, label, 3)
-    else:
-        rect(x, 216, x + 105, 259, fill)
-        text(x + 53 - len(label) * 6, 226, label, 3, BLACK, fill)
-
-def buttons():
-    for i in range(4):
-        button_draw(i)
-
-# Last drawn values: draw only what changed.
-shown = {}
-
-def redraw():
-    paint(0, 0, 479, 271)
-    rect(0, 0, 479, 5, GREEN)
-    text(16, 16, "NOW PLAYING", 2, GREEN)
-    rect(16, 44, 175, 203, DARK)  # cover art
-    buttons()
-    shown.clear()  # the next song line draws the text again
 def changed(name, value):
-    if shown.get(name) == value:
+    if name in shown and shown[name] == value:
         return False
     shown[name] = value
     return True
 
-def handle(line):
-    global playing
-    f = line.split("\t")
-    if f[0] == "G" and len(f) == 3:
-        colors = [int(f[1], 16), int(f[2], 16)]
-        if colors != background:
-            background[:] = colors
-            redraw()
-    elif f[0] == "C" and len(f) == 3 and len(f[2]) == 160:
-        row = int(f[1])
-        if not 0 <= row < 40:
+def paint(x0, y0, x1, y1):
+    """Fill an area with its part of the background: 8 px bands."""
+    y = y0
+    while y <= y1:
+        end = min(y1, y | 7)
+        color = THEME["flat"]
+        if THEME["gradient"] and not closed:
+            color = mix(background[0], background[1], (y // 8) * 8 + 4, 272)
+        rect(x0, y, x1, end, color)
+        y = end + 1
+
+def draw_background():
+    paint(0, 0, 479, 271)
+
+def draw_cover():
+    """Placeholder with a note. The real cover arrives as pixel rows."""
+    rect(16, 16, 175, 175, THEME["cover"])
+    frame(16, 16, 175, 175, THEME["cover_edge"])
+    for box in ((76, 112, 99, 127), (96, 60, 99, 112), (100, 60, 115, 69), (112, 70, 119, 85)):
+        rect(*box, THEME["dim_icon"])
+
+def draw_text_block(name, box, lines):
+    """lines: (x, y, string, size, color). Clears its own box first."""
+    if changed(name, lines):
+        paint(*box)
+        for line in lines:
+            text(*line)
+
+def title_line(s):
+    if len(s) <= 19:
+        return 192, 16, s, F14x28, THEME["title"]
+    if len(s) > 22:
+        space = s.rfind(" ", 0, 20)
+        s = s[:space if space > 0 else 19].rstrip() + ".."
+    return 192, 18, s, F12x24, THEME["title"]
+
+def lyric_lines():
+    if not song["synced"]:
+        return [(192, 88, "No synced lyrics", F12x24, THEME["secondary"])]
+    first, second = wrap(song["lyric"], 22)
+    return [(192, 88, first, F12x24, THEME["lyric"]), (192, 116, second, F12x24, THEME["lyric"])]
+
+def draw_progress():
+    """Draws only the new slice of the bar."""
+    length = song["length"]
+    width = min(272, 272 * song["pos"] // length) if length > 0 else 0
+    color = THEME["progress" if song["playing"] else "paused"]
+    old = shown.get("bar")
+    if not changed("bar", (width, color)):
+        return
+    if old is None:
+        rect(192, 150, 463, 155, THEME["track"])
+        old = (0, color)
+    done = old[0] if old[1] == color else 0
+    if width > done:
+        rect(192 + done, 150, 191 + width, 155, color)
+    elif width < old[0]:
+        rect(192 + width, 150, 191 + old[0], 155, THEME["track"])
+
+def draw_times():
+    now = mmss(song["pos"])[:5]
+    total = mmss(song["length"])[:5]
+    draw_text_block("elapsed", (192, 160, 231, 175), [(192, 160, now, F8x16, THEME["elapsed"])])
+    draw_text_block("length", (424, 160, 463, 175), [(464 - 8 * len(total), 160, total, F8x16, THEME["secondary"])])
+
+def bar(x0, y0, x1, y1, color):
+    if x1 >= x0:
+        rect(x0, y0, x1, y1, color)
+
+def draw_volume_overlay():
+    vol = song["vol"]
+    if changed("labels", True):
+        text(300, 84, "VOLUME", F8x16, THEME["secondary"])
+        text(300, 130, "PRESS TO EXIT", F8x16, THEME["secondary"])
+    draw_text_block("number", (192, 84, 287, 147), [(192, 84, "--" if vol < 0 else "MAX" if vol == 100 else str(vol), F32x64, THEME["title"])])
+    width = 0 if vol < 0 else (164 * vol + 50) // 100
+    color = mix(THEME["volume_low"], THEME["volume"], max(0, vol), 100)  # gray to white as it gets louder
+    if changed("volbar", (width, color)):
+        bar(300, 104, 299 + width, 123, color)
+        bar(300 + width, 104, 463, 123, THEME["volume_track"])
+
+def draw_middle():
+    """Lyrics, or the volume overlay in the same place."""
+    if changed("mode", adjusting):
+        paint(192, 84, 463, 147)
+        for name in ("lyric", "labels", "number", "volbar"):
+            shown.pop(name, None)
+    if adjusting:
+        draw_volume_overlay()
+    else:
+        draw_text_block("lyric", (192, 84, 463, 147), lyric_lines())
+
+def columns(x, heights, color):
+    """Icon columns, 5 px wide, centered on y 228."""
+    for i, h in enumerate(heights):
+        rect(x + 5 * i, 228 - h // 2, x + 5 * i + 4, 227 + h // 2, color)
+
+def draw_button(index, state):
+    """state: (look, label). look is "normal", "selected" or "dim"."""
+    if not changed("button%d" % index, state):
+        return
+    look, label = state
+    x = 16 + index * 114
+    cx = x + 53
+    fill = THEME[{"normal": "button", "selected": "selected", "dim": "dim_button"}[look]]
+    ink = THEME[{"normal": "icon", "selected": "selected_icon", "dim": "dim_icon"}[look]]
+    rect(x + 3, 200, x + 102, 255, fill)  # two rectangles make the cut corners
+    rect(x, 203, x + 105, 252, fill)
+    if label == "prev":
+        rect(cx - 12, 216, cx - 9, 239, ink)
+        columns(cx - 6, (6, 12, 18, 24), ink)
+    elif label == "next":
+        columns(cx - 11, (24, 18, 12, 6), ink)
+        rect(cx + 9, 216, cx + 12, 239, ink)
+    elif label == "play":
+        columns(cx - 9, (24, 18, 12, 6), ink)
+    elif label == "pause":
+        rect(cx - 10, 216, cx - 4, 239, ink)
+        rect(cx + 3, 216, cx + 9, 239, ink)
+    else:
+        text(x + 17, 216, label, F12x24, ink)
+
+def draw_buttons():
+    vol = "VOL --" if closed or song["vol"] < 0 else "VOL%3d" % song["vol"]
+    for i, label in enumerate(("prev", "pause" if song["playing"] and not closed else "play", "next", vol)):
+        look = "dim" if closed else "selected" if i == selected else "normal"
+        draw_button(i, (look, label))
+
+def render():
+    """Send only what differs from the screen."""
+    if not closed:
+        draw_text_block("title", (192, 16, 471, 45), [title_line(song["title"])])
+        artist = song["artist"] if len(song["artist"]) <= 27 else song["artist"][:25] + ".."
+        draw_text_block("artist", (192, 54, 471, 73), [(192, 54, artist, F10x20, THEME["secondary"])])
+        draw_middle()
+        draw_progress()
+        draw_times()
+    draw_buttons()
+
+def repaint():
+    """Full screen: only for a new track, or Spotify closing."""
+    global stale
+    stale = False
+    shown.clear()
+    draw_background()
+    if closed:
+        text(104, 88, "Spotify is closed", F16x32, THEME["title"])
+        text(135, 132, "Open it on any device", F10x20, THEME["secondary"])
+    else:
+        shown["mode"] = adjusting  # the middle area is already clear
+        if not has_art:
+            draw_cover()
+    render()
+
+pending, sent_at, turned_at = False, 0, -10  # volume on its way to the PC
+toggled_at = -10
+heard_at = -60  # last line from spotify.ps1
+
+art_chunks = []  # cover boxes still to draw, as spotify.ps1 planned them
+
+def draw_art():
+    """Draw a few boxes of the cover (about 15 ms), then let the knob have a turn."""
+    for _ in range(8):
+        if not art_chunks:
             return
-        y = 44 + row * 4
-        for a, b, c in runs([int(f[2][i:i + 4], 16) for i in range(0, 160, 4)]):
-            rect(16 + a * 4, y, 15 + b * 4, y + 3, c)
-            time.sleep(0.001)  # give the screen time to draw
-    elif f[0] == "S" and len(f) == 8:
-        title, artist = f[1], f[2]
-        now, pos, length, vol = f[3] == "1", int(f[4]), int(f[5]), int(f[6])
-        if changed("title", title):
-            paint(192, 46, 471, 73)
-            text(192, 46, title if len(title) <= 19 else title[:17] + "..", 4)
-        if changed("artist", artist):
-            paint(192, 76, 463, 99)
-            text(192, 76, artist[:22], 3, GREY)
-        if changed("lyric", f[7]):
-            first, second = wrap(f[7], 22)
-            paint(192, 110, 463, 163)
-            text(192, 112, first, 3, GREEN)
-            text(192, 138, second, 3, GREEN)
-        if changed("vol", vol):
-            paint(384, 16, 463, 35)
-            text(384, 16, "%8s" % ("VOL --" if vol < 0 else "VOL %d%%" % vol), 2, GREY)
-        if changed("pos", (pos, length)):
-            paint(192, 186, 251, 205)
-            paint(404, 186, 463, 205)
-            text(192, 186, mmss(pos), 2)
-            text(404, 186, "%6s" % mmss(length), 2, GREY)
-        width = min(272, 272 * pos // length) if length > 0 else 0
-        if changed("bar", width):
-            if width:
-                rect(192, 170, 191 + width, 177, GREEN)
-            if width < 272:
-                rect(192 + width, 170, 463, 177, DARK)
-        if now != playing:
-            playing = now
-            button_draw(1)
+        rect(*art_chunks[0].pop())
+        time.sleep(0.001)  # give the screen time to draw
+        if not art_chunks[0]:
+            art_chunks.pop(0)
+            print("next")  # ready for the next chunk
+
+def handle(line):
+    global closed, adjusting, has_art, stale, heard_at
+    f = line.split("\t")
+    heard_at = time.monotonic()
+    if f[0] == "G" and len(f) == 4:
+        background[:] = [int(f[1], 16), int(f[2], 16)]
+        has_art = f[3] == "1"
+        stale = True  # the song line that follows repaints, once
+        art_chunks.clear()
+    elif f[0] == "X":
+        if not closed:
+            closed, adjusting = True, False
+            art_chunks.clear()
+            repaint()
+    elif f[0] == "R" and len(f) == 2 and len(f[1]) % 12 == 0 and not closed:
+        todo = []  # 12 hex digits for each box: x0 y0 x1 y1 (in the cover) and color
+        for i in range(0, len(f[1]), 12):
+            v = int(f[1][i:i + 8], 16)
+            todo.append((16 + (v >> 24), 16 + (v >> 16 & 255), 16 + (v >> 8 & 255), 16 + (v & 255), int(f[1][i + 8:i + 12], 16)))
+        todo.reverse()
+        art_chunks.append(todo)
+    elif f[0] == "S" and len(f) == 9:
+        song["title"], song["artist"] = f[1], f[2]
+        if time.monotonic() - toggled_at > 1.5:  # Windows reports play and pause a little late
+            song["playing"] = f[3] == "1"
+        song["pos"], song["length"] = int(f[4]), int(f[5])
+        if time.monotonic() - turned_at > 1:  # do not jump back while the knob turns
+            song["vol"] = int(f[6])
+        song["lyric"], song["synced"] = f[7], f[8] == "1"
+        if closed or stale:
+            closed = False
+            repaint()
+        else:
+            render()
 
 # spotify.ps1 sends tab separated lines over the USB serial port.
-line = ""
+received = ""
 def read_serial():
-    global line
-    while supervisor.runtime.serial_bytes_available:
-        c = sys.stdin.read(1)
-        if c != "\n":
-            line = (line + c)[:200]
-            continue
-        try:
-            handle(line)
-        except ValueError:  # a line cut off while the Pico started
-            pass
-        line = ""
-        return  # one line per pass, so the knob stays responsive
+    """Handle at most one line, so the knob stays responsive."""
+    global received
+    if "\n" not in received:
+        n = supervisor.runtime.serial_bytes_available
+        if n:
+            received += sys.stdin.read(min(n, 512))
+        if "\n" not in received:
+            if len(received) > 1400:  # noise without a line end
+                received = ""
+            return
+    line, received = received.split("\n", 1)
+    try:
+        handle(line)
+    except ValueError:  # a line cut off while the Pico started
+        pass
 
-redraw()
+repaint()
+stale = True  # repaint again with the first song
 print("hello")  # spotify.ps1 then sends the cover art again
 last = knob.position
+moved_at, down_at, spoiled = -10, None, False
 while True:
+    show()  # what the last pass drew
     read_serial()
+    draw_art()
     position = knob.position
     step = last - position  # this knob counts down when turned clockwise
     last = position
-    if step:
-        if adjusting:
-            print("vol %d" % step)  # USB volume keys are global: the PC changes Spotify only
-        else:
-            old, selected = selected, max(0, min(3, selected + step))
-            if old != selected:
-                button_draw(old)
-                button_draw(selected)
     event = button.events.get()
+    if closed:
+        continue
+    if step:
+        moved_at = time.monotonic()
+        spoiled = True
+        if not adjusting:
+            selected = max(0, min(3, selected + step))
+            draw_buttons()
+        elif song["vol"] >= 0:
+            song["vol"] = max(0, min(100, song["vol"] + 2 * step))
+            pending, turned_at = True, time.monotonic()
+            draw_volume_overlay()
+            draw_buttons()
+    if pending and time.monotonic() - sent_at >= 0.15:
+        print("vol %d" % song["vol"])  # the PC changes Spotify only, not Windows
+        pending, sent_at = False, time.monotonic()
+    # A push counts on release, and only if the knob stays still: turning it can close the switch by accident.
     if event and event.pressed:
+        down_at, spoiled = event.timestamp, time.monotonic() - moved_at < 0.25
+    elif event and down_at is not None:
+        held = (event.timestamp - down_at) & 0x1FFFFFFF  # ms, the timestamp wraps
+        down_at = None
+        if spoiled or held < 30:
+            continue
         if selected == 3:
             adjusting = not adjusting
-            button_draw(3)
+            render()
         else:
-            key((PREV, PLAY, NEXT)[selected])
+            if time.monotonic() - heard_at < 15:
+                print("cmd " + ("prev", "play", "next")[selected])  # the PC tells Spotify only
+            else:
+                key((PREV, PLAY, NEXT)[selected])  # no script: a normal media key
+            if selected == 1:  # show the new icon now, the PC confirms it later
+                song["playing"], toggled_at = not song["playing"], time.monotonic()
+                render()
