@@ -16,8 +16,11 @@ def key(code):
 TAIL = b"\xCC\x33\xC3\x3C"
 def word(v): return bytes((v >> 8, v & 255))
 dirty = False  # drawn, but not yet shown
+off = False  # screen off: draw nothing
 def send(*parts):
     global dirty
+    if off:
+        return
     dirty = True
     uart.write(b"\xAA" + b"".join(parts) + TAIL)
 
@@ -86,6 +89,7 @@ for _ in range(100):
 time.sleep(0.3)
 
 send(b"\x34\x5A\xA5\x00")  # landscape, 480 x 272
+send(b"\x30\xFF")  # backlight on: a restart can happen while it is off
 # What the screen must show.
 song = {"title": "", "artist": "", "playing": False, "pos": 0, "length": 0, "vol": -1, "lyric": "", "synced": True}
 background = [THEME["flat"], THEME["flat"]]  # top and bottom color, from the cover
@@ -223,7 +227,7 @@ def draw_button(index, state):
         text(x + 17, 216, label, F12x24, ink)
 
 def draw_buttons():
-    vol = "VOL --" if closed or song["vol"] < 0 else "VOL%3d" % song["vol"]
+    vol = "VOL --" if song["vol"] < 0 else "VOL%3d" % song["vol"]
     for i, label in enumerate(("prev", "pause" if song["playing"] and not closed else "play", "next", vol)):
         look = "dim" if closed else "selected" if i == selected else "normal"
         draw_button(i, (look, label))
@@ -253,6 +257,20 @@ def repaint():
         if not has_art:
             draw_cover()
     render()
+
+def power():
+    """Long press: screen off or on. The knob and buttons keep working."""
+    global off
+    if off:
+        off = False
+        send(b"\x30\xFF")
+        repaint()
+        print("hello")  # spotify.ps1 sends the cover again
+    else:
+        send(b"\x01", word(0))
+        send(b"\x30\x00")
+        show()
+        off = True
 
 pending, sent_at, turned_at = False, 0, -10  # volume on its way to the PC
 toggled_at = -10
@@ -329,7 +347,7 @@ repaint()
 stale = True  # repaint again with the first song
 print("hello")  # spotify.ps1 then sends the cover art again
 last = knob.position
-moved_at, down_at, spoiled = -10, None, False
+moved_at, down_at, down_time, spoiled = -10, None, 0, False
 while True:
     show()  # what the last pass drew
     read_serial()
@@ -338,11 +356,10 @@ while True:
     step = last - position  # this knob counts down when turned clockwise
     last = position
     event = button.events.get()
-    if closed:
-        continue
     if step:
         moved_at = time.monotonic()
         spoiled = True
+    if step and not closed:
         if not adjusting:
             selected = max(0, min(3, selected + step))
             draw_buttons()
@@ -357,10 +374,11 @@ while True:
     # A push counts on release, and only if the knob stays still: turning it can close the switch by accident.
     if event and event.pressed:
         down_at, spoiled = event.timestamp, time.monotonic() - moved_at < 0.25
+        down_time = time.monotonic()
     elif event and down_at is not None:
         held = (event.timestamp - down_at) & 0x1FFFFFFF  # ms, the timestamp wraps
         down_at = None
-        if spoiled or held < 30:
+        if spoiled or held < 30 or closed:
             continue
         if selected == 3:
             adjusting = not adjusting
@@ -373,3 +391,6 @@ while True:
             if selected == 1:  # show the new icon now, the PC confirms it later
                 song["playing"], toggled_at = not song["playing"], time.monotonic()
                 render()
+    elif down_at is not None and not spoiled and time.monotonic() - down_time >= 0.8:
+        down_at = None  # the release that follows does nothing
+        power()

@@ -183,16 +183,36 @@ function Get-LyricLine($lyrics, [double]$pos) {
 }
 
 # Synced lyrics from lrclib.net. It gets the title, artist and length only.
-# shortcut: blocks the loop for up to 10 s on a slow network, move to a job if the knob lags.
-function Get-Lyrics([string]$title, [string]$artist, [int]$length) {
+# The fetch runs in the background, so a slow network never holds up the title or the buttons.
+Add-Type -AssemblyName System.Net.Http
+$http = New-Object System.Net.Http.HttpClient
+$http.Timeout = [TimeSpan]::FromSeconds(5)
+$null = $http.DefaultRequestHeaders.UserAgent.TryParseAdd('pico-knob')
+$lyricTask = $null; $lyricUrls = @(); $lyricSince = [DateTime]::Now
+
+function Start-Lyrics([string]$title, [string]$artist, [int]$length) {
     $query = "track_name=$([uri]::EscapeDataString($title))&artist_name=$([uri]::EscapeDataString($artist))"
-    foreach ($url in "https://lrclib.net/api/get?$query&duration=$length", "https://lrclib.net/api/search?$query") {
-        try {
-            $r = Invoke-WebRequest $url -UseBasicParsing -UserAgent 'pico-knob' -TimeoutSec 5
-            $found = [Text.Encoding]::UTF8.GetString($r.RawContentStream.ToArray()) | ConvertFrom-Json
-            $hit = @($found | ForEach-Object { $_ } | Where-Object syncedLyrics)[0]
-            if ($hit) { return ConvertFrom-Lrc $hit.syncedLyrics }
-        } catch { }  # no lyrics: the screen line stays empty
+    $script:lyrics = @(); $script:lyricTask = $null
+    $script:lyricUrls = @("https://lrclib.net/api/get?$query&duration=$length", "https://lrclib.net/api/search?$query")
+    $script:lyricSince = [DateTime]::Now
+}
+
+function Update-Lyrics {
+    if ($script:lyricTask) {
+        if (-not $script:lyricTask.IsCompleted) { return }
+        if ($script:lyricTask.Status -eq 'RanToCompletion') {
+            try {
+                $found = [Text.Encoding]::UTF8.GetString($script:lyricTask.Result) | ConvertFrom-Json
+                $hit = @($found | ForEach-Object { $_ } | Where-Object syncedLyrics)[0]
+                if ($hit) { $script:lyrics = @(ConvertFrom-Lrc $hit.syncedLyrics); $script:lyricUrls = @() }
+            } catch { }  # no lyrics: the screen line stays empty
+        }
+        $script:lyricTask = $null
+    }
+    # Wait a moment first: skipped songs need no lyrics.
+    if ($script:lyricUrls.Count -and ([DateTime]::Now - $script:lyricSince).TotalSeconds -ge 0.8) {
+        $script:lyricTask = $script:http.GetByteArrayAsync($script:lyricUrls[0])
+        $script:lyricUrls = @($script:lyricUrls | Select-Object -Skip 1)
     }
 }
 
@@ -227,10 +247,11 @@ function Get-State {
     $key = "$($p.Title)`t$($p.Artist)"
     if ($key -ne $script:lyricKey) {
         $script:lyricKey = $key
-        $script:lyrics = @(Get-Lyrics $p.Title $p.Artist ([int]$length))
+        Start-Lyrics $p.Title $p.Artist ([int]$length)
     }
+    Update-Lyrics
     $lyric = Get-LyricLine $script:lyrics $pos
-    $synced = [int][bool]($script:lyrics | Where-Object Text)
+    $synced = [int][bool]($script:lyricTask -or $script:lyricUrls.Count -or ($script:lyrics | Where-Object Text))  # still loading counts
     @{ Line = "S`t$title`t$artist`t$playing`t$([int][math]::Floor($pos))`t$([int]$length)`t$volume`t$lyric`t$synced"; Key = $key; Props = $p
        Playing = $playing; Pos = $pos; Read = [DateTime]::Now; Lyric = $lyric }
 }
@@ -276,7 +297,7 @@ function Send-Art($port, $art, [string]$line) {
 }
 
 if ($Once) {
-    $state = Get-State
+    do { Start-Sleep -Milliseconds 100; $state = Get-State } while ($lyricTask -or $lyricUrls.Count)
     $state.Line -replace '\t[^\t]*$', ''  # not the lyric itself
     "lyric lines: $($lyrics.Count)"
     $art = Get-Art $state.Props "$env:TEMP\art-preview.png"
@@ -290,6 +311,7 @@ $port = $null
 $rx = ''
 $queue = New-Object System.Collections.Generic.Queue[string]
 $next = Get-Date
+$fastUntil = Get-Date
 $listener = New-Object System.Net.HttpListener
 $listener.Prefixes.Add('http://localhost:8766/')
 try { $listener.Start() } catch { Write-Warning 'spotify.ps1 is already running.'; exit 1 }
@@ -314,7 +336,7 @@ while ($true) {
         $level = -1
         foreach ($l in $lines) {
             if ($l -match 'hello') { $sentKey = $null }
-            if ($l -match '^cmd (prev|play|next)\s*$') { Invoke-Spotify $Matches[1]; $next = (Get-Date).AddMilliseconds(300) }
+            if ($l -match '^cmd (prev|play|next)\s*$') { Invoke-Spotify $Matches[1]; $next = (Get-Date).AddMilliseconds(100); $fastUntil = (Get-Date).AddSeconds(2) }
             if ($l -match '^next\s*$' -and $queue.Count) { $port.Write($queue.Dequeue() + "`n"); $sent = [DateTime]::Now
                 if (-not $queue.Count) { "cover: about $artBoxes boxes in $([math]::Round(($sent - $artStart).TotalSeconds, 1)) s" } }
             if ($l -match '^vol (\d+)\s*$') { $level = [int]$Matches[1] }
@@ -336,12 +358,12 @@ while ($true) {
             $sentKey = $state.Key
             $changed = Get-Date
             $late = $true
-            $art = Get-Art $state.Props
+            $art = try { Get-Art $state.Props } catch { Get-Art $null }  # a skipped song can lose its cover
             Send-Art $port $art $state.Line
         } elseif ($late -and ((Get-Date) - $changed).TotalSeconds -gt 2) {
             # Spotify can publish the new cover after the new title.
             $late = $false
-            $newer = Get-Art $state.Props
+            $newer = try { Get-Art $state.Props } catch { $art }
             if (($newer.Chunks -join '') -ne ($art.Chunks -join '')) { $art = $newer; Send-Art $port $art $state.Line }
             else { $port.Write($state.Line + "`n") }
         } else {
@@ -351,5 +373,6 @@ while ($true) {
         Write-Warning $_.Exception.Message
         if ($port) { try { $port.Dispose() } catch { }; $port = $null }  # Dispose fails when the Pico is unplugged
     }
-    $next = (Get-Date).AddMilliseconds(500)
+    # Poll fast after a button, to catch the new song soon.
+    $next = (Get-Date).AddMilliseconds($(if ((Get-Date) -lt $fastUntil) { 100 } else { 500 }))
 }

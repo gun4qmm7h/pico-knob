@@ -12,7 +12,8 @@ Example screen, drawn by the program on a PC. The lyric lines are placeholder te
 - Takes its background color from the cover.
 - Turn the knob to select Prev, Play/Pause, Next or Volume. Press to run it.
 - The buttons control Spotify only, not YouTube or other players.
-- Select Volume and press: turning now changes Spotify's own volume. The bar goes from gray to white. At 100 it turns green and shows MAX. Press again to leave.
+- Select Volume and press: turning now changes Spotify's own volume. The bar goes from gray to white. At 100 it turns green and shows MAX.
+- Hold the knob for one second to turn the screen off or on. Press again to leave.
 - Spotify's window does not come to the front when the volume changes.
 
 ## What you need
