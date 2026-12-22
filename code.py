@@ -89,7 +89,8 @@ for _ in range(100):
 time.sleep(0.3)
 
 send(b"\x34\x5A\xA5\x00")  # landscape, 480 x 272
-send(b"\x30\xFF")  # backlight on: a restart can happen while it is off
+BACKLIGHT = bytes((0x30, 50 * 255 // 100))  # screen brightness: 50 percent
+send(BACKLIGHT)  # backlight on: a restart can happen while it is off
 # What the screen must show.
 song = {"title": "", "artist": "", "playing": False, "pos": 0, "length": 0, "vol": -1, "lyric": "", "synced": True}
 background = [THEME["flat"], THEME["flat"]]  # top and bottom color, from the cover
@@ -263,7 +264,7 @@ def power():
     global off
     if off:
         off = False
-        send(b"\x30\xFF")
+        send(BACKLIGHT)
         repaint()
         print("hello")  # spotify.ps1 sends the cover again
     else:
