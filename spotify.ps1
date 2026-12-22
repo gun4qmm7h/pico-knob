@@ -319,9 +319,11 @@ $accept = $listener.GetContextAsync()
 while ($true) {
     try {
         if (-not $port) {
+            # The device search is slow, so skip it while Windows has no serial port.
+            if (-not [System.IO.Ports.SerialPort]::GetPortNames()) { Start-Sleep 1; continue }
             # 239A is the USB ID of CircuitPython.
             $dev = Get-CimInstance Win32_PnPEntity -Filter "PNPDeviceID LIKE '%VID_239A%' AND Name LIKE '%(COM%'" | Select-Object -First 1
-            if (-not $dev) { Start-Sleep 1; continue }
+            if (-not $dev) { Start-Sleep 5; continue }
             $port = New-Object System.IO.Ports.SerialPort ([regex]::Match($dev.Name, 'COM\d+').Value), 115200
             $port.DtrEnable = $true
             $port.WriteTimeout = 20000  # the Pico reads slowly while it draws
@@ -334,7 +336,8 @@ while ($true) {
         $lines = ($rx + $port.ReadExisting()) -split "`n"
         $rx = $lines[-1]
         $level = -1
-        foreach ($l in $lines) {
+        # The last part is not complete yet. It stays in $rx, or a command could run twice.
+        foreach ($l in $lines | Select-Object -SkipLast 1) {
             if ($l -match 'hello') { $sentKey = $null }
             if ($l -match '^cmd (prev|play|next)\s*$') { Invoke-Spotify $Matches[1]; $next = (Get-Date).AddMilliseconds(100); $fastUntil = (Get-Date).AddSeconds(2) }
             if ($l -match '^next\s*$' -and $queue.Count) { $port.Write($queue.Dequeue() + "`n"); $sent = [DateTime]::Now
