@@ -118,8 +118,9 @@ $incoming = New-Object 'ArraySegment[byte]' -ArgumentList @(, (New-Object byte[]
 $listener = $null; $socket = $null; $volume = -1
 function Update-Volume {
     if ($script:accept.IsCompleted) {
-        $context = $script:accept.Result
-        $script:accept = $listener.GetContextAsync()
+        $done = $script:accept
+        $script:accept = $listener.GetContextAsync()  # first, so a failed connection fails only once
+        $context = $done.Result
         # Only Spotify itself may connect, not a web page.
         if ($context.Request.IsWebSocketRequest -and $context.Request.Headers['Origin'] -eq 'https://xpui.app.spotify.com') {
             $script:socket = $context.AcceptWebSocketAsync([NullString]::Value).Result.WebSocket
@@ -131,10 +132,11 @@ function Update-Volume {
         }
     }
     while ($script:socket -and $script:receive.IsCompleted) {
-        if ($script:receive.IsFaulted -or $script:receive.Result.MessageType -eq 'Close') {
+        if ($script:receive.IsFaulted -or $script:receive.IsCanceled -or $script:receive.Result.MessageType -eq 'Close') {
             $script:socket.Dispose(); $script:socket = $null; $script:volume = -1
         } else {
-            $script:volume = [int][Text.Encoding]::ASCII.GetString($incoming.Array, 0, $script:receive.Result.Count)
+            $text = [Text.Encoding]::ASCII.GetString($incoming.Array, 0, $script:receive.Result.Count)
+            if ($text -match '^\d{1,3}$') { $script:volume = [math]::Min(100, [int]$text) }
             $script:receive = $script:socket.ReceiveAsync($incoming, $none)
         }
     }
@@ -143,7 +145,7 @@ function Set-SpotifyVolume([int]$level) {
     if (-not $socket) { return }
     $bytes = [Text.Encoding]::ASCII.GetBytes("$level")
     try {
-        $socket.SendAsync((New-Object 'ArraySegment[byte]' -ArgumentList @(, $bytes)), 'Text', $true, $none).Wait()
+        if (-not $socket.SendAsync((New-Object 'ArraySegment[byte]' -ArgumentList @(, $bytes)), 'Text', $true, $none).Wait(2000)) { throw 'Spotify did not take the volume.' }
         $script:volume = $level
     } catch {  # Spotify closed or restarted: the extension connects again
         $socket.Dispose(); $script:socket = $null; $script:volume = -1
@@ -158,7 +160,7 @@ $inputType = [Windows.Storage.Streams.IInputStream, Windows.Storage.Streams, Con
 $asStream = [System.IO.WindowsRuntimeStreamExtensions].GetMethod('AsStreamForRead', [type[]]@($inputType))
 $asTask = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
     $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' } | Select-Object -First 1
-function Wait-Op($op, $type) { $t = $asTask.MakeGenericMethod($type).Invoke($null, @($op)); $t.Wait(); $t.Result }
+function Wait-Op($op, $type) { $t = $asTask.MakeGenericMethod($type).Invoke($null, @($op)); if (-not $t.Wait(5000)) { throw 'Windows media controls did not answer in 5 s.' }; $t.Result }
 
 # The screen font is ASCII only: drop accents and characters with no ASCII letter, such as Japanese,
 # then the brackets that are left empty.
@@ -216,11 +218,15 @@ function Update-Lyrics {
     }
 }
 
-$mgr = Wait-Op ($mgrType::RequestAsync()) $mgrType
+$mgr = $null
+function Get-SpotifySession {
+    if (-not $script:mgr) { $script:mgr = Wait-Op ($mgrType::RequestAsync()) $mgrType }
+    $script:mgr.GetSessions() | Where-Object SourceAppUserModelId -like '*Spotify*' | Select-Object -First 1
+}
 
 # The knob buttons control Spotify only, even when YouTube or another player is active.
 function Invoke-Spotify([string]$command) {
-    $s = $mgr.GetSessions() | Where-Object SourceAppUserModelId -like '*Spotify*' | Select-Object -First 1
+    $s = Get-SpotifySession
     if (-not $s) { return }
     $op = switch ($command) { 'prev' { $s.TrySkipPreviousAsync() } 'play' { $s.TryTogglePlayPauseAsync() } 'next' { $s.TrySkipNextAsync() } }
     $null = Wait-Op $op ([bool])
@@ -230,7 +236,7 @@ $lyricKey = $null; $lyrics = @()
 
 # "S title artist playing position length volume lyric synced" (tab separated, seconds), or "X" when Spotify is closed.
 function Get-State {
-    $s = $mgr.GetSessions() | Where-Object SourceAppUserModelId -like '*Spotify*' | Select-Object -First 1
+    $s = Get-SpotifySession
     if (-not $s) { return @{ Line = 'X'; Key = ''; Playing = 0; Lyric = '' } }
     $p = Wait-Op ($s.TryGetMediaPropertiesAsync()) $propType
     $time = $s.GetTimelineProperties()
@@ -311,6 +317,7 @@ $port = $null
 $rx = ''
 $queue = New-Object System.Collections.Generic.Queue[string]
 $next = Get-Date
+$restarted = [DateTime]::MinValue
 $fastUntil = Get-Date
 $listener = New-Object System.Net.HttpListener
 $listener.Prefixes.Add('http://localhost:8766/')
@@ -328,18 +335,28 @@ while ($true) {
             $port.DtrEnable = $true
             $port.WriteTimeout = 20000  # the Pico reads slowly while it draws
             $port.Open()
+            $port.Write("`n")  # end a line that an earlier copy of this script left half-sent
             $sentKey = $null
             $rx = ''
         }
         # The Pico prints "vol <0-100>" for the knob, "next" after a sharp art row, and "hello" when its code starts.
-        Update-Volume
+        try { Update-Volume } catch {
+            Write-Warning "volume: $($_.Exception.Message)"
+            if ($socket) { $socket.Dispose() }; $socket = $null; $volume = -1  # the extension connects again
+        }
         $lines = ($rx + $port.ReadExisting()) -split "`n"
         $rx = $lines[-1]
+        # code.py restarts itself. If the Pico still stops at its Python prompt, Ctrl-D starts it again.
+        if ("$lines" -match '>>>' -and ([DateTime]::Now - $restarted).TotalSeconds -gt 5) {
+            Write-Warning 'The Pico program had stopped. Restarting it.'
+            $port.Write([string][char]4); $restarted = [DateTime]::Now; $rx = ''
+            continue
+        }
         $level = -1
         # The last part is not complete yet. It stays in $rx, or a command could run twice.
         foreach ($l in $lines | Select-Object -SkipLast 1) {
             if ($l -match 'hello') { $sentKey = $null }
-            if ($l -match '^cmd (prev|play|next)\s*$') { Invoke-Spotify $Matches[1]; $next = (Get-Date).AddMilliseconds(100); $fastUntil = (Get-Date).AddSeconds(2) }
+            if ($l -match '^cmd (prev|play|next)\s*$') { try { Invoke-Spotify $Matches[1] } catch { Write-Warning $_.Exception.Message; $mgr = $null }; $next = (Get-Date).AddMilliseconds(100); $fastUntil = (Get-Date).AddSeconds(2) }
             if ($l -match '^next\s*$' -and $queue.Count) { $port.Write($queue.Dequeue() + "`n"); $sent = [DateTime]::Now
                 if (-not $queue.Count) { "cover: about $artBoxes boxes in $([math]::Round(($sent - $artStart).TotalSeconds, 1)) s" } }
             if ($l -match '^vol (\d+)\s*$') { $level = [int]$Matches[1] }
@@ -353,7 +370,11 @@ while ($true) {
         # Send at once when the next lyric line is due.
         if ($state.Playing -and (Get-LyricLine $lyrics ($state.Pos + ((Get-Date) - $state.Read).TotalSeconds)) -ne $state.Lyric) { $next = Get-Date }
         if ((Get-Date) -lt $next) { Start-Sleep -Milliseconds 30; continue }
-        $state = Get-State
+        try { $state = Get-State } catch {  # not a serial fault: keep the port, ask Windows again
+            Write-Warning $_.Exception.Message
+            $mgr = $null; $state = $null; $next = (Get-Date).AddSeconds(1)
+            continue
+        }
         if ($state.Line -eq 'X') {
             $port.Write("X`n")
             $sentKey = $null; $late = $false; $queue.Clear()

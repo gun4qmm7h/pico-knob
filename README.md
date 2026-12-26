@@ -55,7 +55,7 @@ Keep bare wire ends away from the small test pads near the USB socket.
 
 ### 2. Copy the Pico program
 
-Copy `code.py` to the `CIRCUITPY` drive. No extra libraries are needed. The screen starts after about 10 seconds.
+Copy `pico_knob.py` and `code.py` to the `CIRCUITPY` drive. No extra libraries are needed. The screen starts after about 10 seconds.
 
 ### 3. Install the volume extension
 
@@ -91,7 +91,8 @@ powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "C:\
 
 ## How it works
 
-- `code.py` (Pico) draws the screen and reads the knob.
+- `pico_knob.py` (Pico) draws the screen and reads the knob.
+- `code.py` (Pico) runs `pico_knob.py` and starts it again if it stops.
 - `spotify.ps1` (PC) reads the current song from Windows and sends it to the Pico over USB serial.
 - The screen link is slow, so the PC plans the cover art: it picks 32 colors and sends rectangles.
 - `pico-volume.js` (Spotify) talks to the script on `ws://localhost:8766`. The script accepts connections from the Spotify app only.
@@ -104,7 +105,7 @@ The script sends the song title, artist and length to [lrclib.net](https://lrcli
 
 | Problem | What to do |
 |---|---|
-| Screen stays black | Check the black (pin 40) and white (pin 38 or 3) wires. |
+| Screen stays black | Make sure that `spotify.ps1` runs and that both `.py` files are on the Pico. Then check the black (pin 40) and white (pin 38 or 3) wires. |
 | Knob does nothing | Check the 5 V wire, then grey, purple and green. |
 | Volume shows `VOL --` | Run `spicetify apply` and restart the script. |
 | Screen shows "Spotify is closed" | Open Spotify and play a song. |
