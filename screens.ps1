@@ -6,7 +6,7 @@ $printer = $null; $cs = $null; $csAt = [DateTime]::MinValue; $discord = $null; $
 $claude = [ordered]@{}  # session id -> @{ Name; State; At }
 $choice = 'AUTO'; $listUntil = [DateTime]::MinValue; $listAt = [DateTime]::MinValue; $confirm = $false;
 $alerts = New-Object System.Collections.Generic.Queue[hashtable]; $alert = $null; $alertUntil = [DateTime]::MinValue
-$printTask = $null; $printAt = [DateTime]::MinValue
+$printTask = $null; $stopTask = $null; $printAt = [DateTime]::MinValue
 $sentHead = $null; $sentBlocks = @{}; $sentView = 'SPOTIFY'
 
 function C([string]$rgb) { $v = [Convert]::ToInt32($rgb, 16); ((($v -shr 8) -band 0xF800) -bor (($v -shr 5) -band 0x7E0) -bor (($v -shr 3) -band 0x1F)).ToString('X4') }
@@ -30,6 +30,12 @@ function Format-Left([double]$s) { $m = [int][math]::Round($s / 60); if ($m -ge 
 function Add-Alert([string]$title, [string]$detail, [string]$color) { if ($alerts.Count -lt 5) { $alerts.Enqueue(@{ Title = $title; Detail = $detail; Color = $color }) } }
 
 function Update-Printer {
+    if ($stopTask -and $stopTask.IsCompleted) {
+        # The printer answers only after the last command, so success means that it stopped.
+        if ($stopTask.Status -eq 'RanToCompletion' -and $stopTask.Result.IsSuccessStatusCode) { Add-Alert 'PRINT STOPPED' 'The motors are unlocked' $amber }
+        else { Add-Alert 'STOP NOT CONFIRMED' 'Check the printer now' $red }
+        $script:stopTask = $null
+    }
     if ($printTask -and $printTask.IsCompleted) {
         if ($printTask.Status -eq 'RanToCompletion') {
             try {
@@ -54,7 +60,13 @@ function Update-Printer {
         $script:printTask = $http.GetByteArrayAsync("${printerUrl}:7125/printer/objects/query?print_stats&display_status&extruder&heater_bed")
     }
 }
-function Send-Printer([string]$command) {  # pause, resume or cancel
+# Cancel without a park move, then unlock the motors. Moves that the printer already planned still finish.
+function Stop-Print {
+    $json = New-Object System.Net.Http.StringContent '{"script":"CANCEL_PRINT\nM84"}', ([Text.Encoding]::UTF8), 'application/json'
+    $script:stopTask = $http.PostAsync("${printerUrl}:7125/printer/gcode/script", $json)
+    $script:printAt = [DateTime]::MinValue
+}
+function Send-Printer([string]$command) {  # pause or resume
     $null = $http.PostAsync("${printerUrl}:7125/printer/print/$command", (New-Object System.Net.Http.StringContent ''))
     $script:printAt = [DateTime]::MinValue
 }
@@ -182,7 +194,7 @@ function Get-View([string]$name) {
             $bar = 16 + [int](4.47 * $p.Percent)
             return @{ Name = $name; Bg = $bg
                 # The small home button is first, so a stray press opens the list and never touches the print.
-                Buttons = @('16,200,56,56,0,HOME'; if ($active) { "80,200,188,56,0,$(if ($p.State -eq 'paused') { 'RESUME' } else { 'PAUSE' })"; '276,200,188,56,0,CANCEL' })
+                Buttons = @('16,200,56,56,0,HOME'; if ($active) { "80,200,188,56,0,$(if ($p.State -eq 'paused') { 'RESUME' } else { 'PAUSE' })"; '276,200,188,56,0,STOP' })
                 Blocks = @($strip
                     (Block 'file' '16,16,463,43' @(T 16 16 $p.File 14 $gray 32))
                     (Block 'pct' '16,54,175,117' @(T 16 54 "$($p.Percent)%" 32 $white))
@@ -191,8 +203,8 @@ function Get-View([string]$name) {
                     (Block 'temp' '16,156,463,179' @(T 16 156 "NOZZLE $($p.Nozzle)   BED $($p.Bed)" 12 $gray 37))) }
         }
         'CONFIRM' {
-            return @{ Name = $name; Bg = (C '3A1210'); Buttons = @(Row @('KEEP', 'CANCEL PRINT'))
-                Blocks = @((Block 'ask' '16,60,463,140' @((T 16 60 'Cancel this print?' 16 $white), (T 16 104 "$($printer.File)" 12 $gray 36)))) }
+            return @{ Name = $name; Bg = (C '3A1210'); Buttons = @(Row @('KEEP PRINTING', 'STOP NOW'))
+                Blocks = @((Block 'ask' '16,40,463,170' @((T 16 40 'Stop the print now?' 16 $white), (T 16 88 "$($printer.File)" 12 $gray 36), (T 16 124 'Motors unlock. You cannot resume.' 12 $white)))) }
         }
         'CS2' {
             $blocks = @($strip)
@@ -206,11 +218,14 @@ function Get-View([string]$name) {
                 $c1, $c2 = if ($csTeam -eq 'CT') { $blue, $amber } else { $amber, $blue }
                 $x = 16 + 32 * "$($first.score)".Length
                 $blocks += Block 'map' '16,14,255,33' @(T 16 14 "$($m.name -replace '^\w+?_', '')  ROUND $([int]$m.round + 1)".ToUpper() 10 $gray 24)
-                $blocks += Block 'score' '16,38,255,101' @((T 16 38 "$($first.score)" 32 $c1), (T $x 38 '-' 32 $gray), (T ($x + 32) 38 "$($second.score)" 32 $c2))
+                $blocks += Block 'score' '16,38,183,101' @((T 16 38 "$($first.score)" 32 $c1), (T $x 38 '-' 32 $gray), (T ($x + 32) 38 "$($second.score)" 32 $c2))
+                # A losing enemy team is often low on money.
+                $lost = [int]$second.consecutive_round_losses
+                $blocks += Block 'streak' '184,46,247,93' $(if ($lost -ge 2) { @((T 184 46 'ENEMY' 8 $gray), (T 184 62 "LOST $lost" 8 $white), (T 184 78 'IN A ROW' 8 $gray)) } else { @() })
                 if ($csMine) {
                     $k = $csMine.S
                     $blocks += Block 'kda' '16,108,255,131' @(T 16 108 "K $($k.kills)  D $($k.deaths)  A $($k.assists)" 12 $white 20)
-                    $blocks += Block 'money' '16,138,255,161' @((T 16 138 "`$$($csMine.St.money)" 12 $green), (T 100 142 "MVP $($k.mvps)  THIS ROUND $($csMine.St.round_kills)" 8 $gray 19))
+                    $blocks += Block 'money' '16,138,255,161' @((T 16 138 "`$$($csMine.St.money)" 12 $green), (T 120 140 ('K/D {0:0.00}' -f ($k.kills / [math]::Max(1, $k.deaths))) 10 $gray))
                 }
                 $bomb = switch ($cs.round.bomb) { 'planted' { 'BOMB PLANTED'; $amber } 'defused' { 'BOMB DEFUSED'; $blue } 'exploded' { 'BOMB EXPLODED'; $red } }
                 $items = @()
@@ -311,14 +326,14 @@ function Invoke-Button([string]$view, [string]$label) {
         $script:listUntil = [DateTime]::MinValue; if ($appColor.Contains($label)) { $script:choice = $label }; return
     }
     if ($view -eq 'ALERT') { $script:alertUntil = [DateTime]::MinValue; return }
-    if ($view -eq 'CONFIRM') { $script:confirm = $false; if ($label -eq 'CANCEL PRINT') { Send-Printer 'cancel' }; return }
+    if ($view -eq 'CONFIRM') { $script:confirm = $false; if ($label -eq 'STOP NOW') { Stop-Print }; return }
     switch ($label) {
         'HOME' { $script:listAt = [DateTime]::Now; $script:listUntil = $listAt.AddSeconds(15) }
         'PLAY' { Invoke-Spotify 'play' }
         'NEXT' { Invoke-Spotify 'next' }
         'PAUSE' { Send-Printer 'pause' }
         'RESUME' { Send-Printer 'resume' }
-        'CANCEL' { $script:confirm = $true }
+        'STOP' { $script:confirm = $true }
         'OPEN CLAUDE' { Start-Process 'shell:AppsFolder\Claude_pzs8sxrjxfjjc!Claude' }
     }
 }

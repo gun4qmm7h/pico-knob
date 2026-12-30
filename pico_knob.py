@@ -280,6 +280,11 @@ def draw_view_button(i):
     fill, ink = THEME["button"], THEME["icon"]
     if i == view_selected:
         fill, ink = THEME["progress"] if adjusting else THEME["selected"], THEME["selected_icon"]
+    if label.startswith("STOP"):  # red, or red text while selected
+        if i == view_selected:
+            ink = 0xE28A
+        else:
+            fill, ink = 0xE28A, 0xFFFF
     if label == "VOL":
         label = "VOL --" if song["vol"] < 0 else "VOL%3d" % song["vol"]
     elif label == "PLAY":

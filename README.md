@@ -23,8 +23,8 @@ Press the knob twice to open the list. AUTO shows the first that applies: a runn
 
 | Screen | Shows | Buttons |
 |---|---|---|
-| Printer | percent, time left, end time, temperatures | Home (the screen list), Pause, Cancel (asks first) |
-| CS2 | team score, your stats, money, approximate bomb timer, who talks (or the song, when you are not in a call) | Play, Next, Volume |
+| Printer | percent, time left, end time, temperatures | Home (the screen list), Pause, Stop (asks first, then cancels the print and unlocks the motors) |
+| CS2 | team score, enemy losing streak, your kills, deaths, assists and K/D, money, approximate bomb timer, who talks (or the song, when you are not in a call) | Play, Next, Volume |
 | Discord | who is in the call, who talks, who joined or left, mute and deafen icons (red: by the server, white: by the person), camera, LIVE, who watches your screen | none |
 | Claude | tasks that work, wait or are done | Open Claude |
 
