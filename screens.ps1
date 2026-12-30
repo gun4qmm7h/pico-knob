@@ -200,7 +200,7 @@ function Get-View([string]$name) {
     }
 }
 
-# Which screen shows now. AUTO: a print, a Discord call, playing music, then CS2 or Claude when in front.
+# Which screen shows now. AUTO: a print, CS2 in front, a Discord call, playing music, then Claude in front.
 $playedAt = [DateTime]::MinValue
 function Select-View {
     $now = [DateTime]::Now
@@ -210,11 +210,13 @@ function Select-View {
     if ($alert) { return 'ALERT' }
     if ($choice -ne 'AUTO') { return $choice }
     if ($printer -and $printer.State -in 'printing', 'paused') { return 'PRINTER' }
+    $front = Get-Front
+    if ($front -eq 'cs2') { return 'CS2' }
     if (Test-Call) { return 'DISCORD' }
     # A pause keeps the Spotify screen for 30 s, so Play is still under the knob.
     if ($state.Playing) { $script:playedAt = $now }
     if (($now - $playedAt).TotalSeconds -lt 30) { return 'SPOTIFY' }
-    switch (Get-Front) { 'cs2' { return 'CS2' } 'claude' { return 'CLAUDE' } }
+    if ($front -eq 'claude') { return 'CLAUDE' }
     'SPOTIFY'
 }
 function Send-View($port, $view) {
