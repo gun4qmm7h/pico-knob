@@ -86,6 +86,11 @@ function Receive-Post($context) {
 # count from 39 s, not 40. No count when this script did not see the plant itself.
 $bombAt = $null
 function Update-Cs($data) {
+    # The fuse is 40 s, so an explosion shows how late the "planted" message was.
+    if ($bombAt -and $data.round.bomb -eq 'exploded') {
+        $late = 40 - ([DateTime]::Now - $bombAt).TotalSeconds
+        Add-Content "$PSScriptRoot\bomb.log" ('{0:yyyy-MM-dd HH:mm:ss} plant message late by {1:0.0} s' -f [DateTime]::Now, $late)
+    }
     if ($data.round.bomb -ne 'planted') { $script:bombAt = $null }
     elseif ($cs.round -and $cs.round.bomb -ne 'planted' -and ([DateTime]::Now - $csAt).TotalSeconds -lt 15) { $script:bombAt = [DateTime]::Now }
     $script:cs = $data; $script:csAt = [DateTime]::Now
@@ -288,7 +293,7 @@ function Get-View([string]$name) {
     }
 }
 
-# Which screen shows now. AUTO: a print, CS2 in front, a Discord call, playing music, then Claude in front.
+# Which screen shows now. AUTO: CS2 in front, a print, a Discord call, playing music, then Claude in front.
 $playedAt = [DateTime]::MinValue
 function Select-View {
     $now = [DateTime]::Now
@@ -297,9 +302,9 @@ function Select-View {
     if ($now -ge $alertUntil) { $script:alert = $null; if ($alerts.Count) { $script:alert = $alerts.Dequeue(); $script:alertUntil = $now.AddSeconds(5) } }
     if ($alert) { return 'ALERT' }
     if ($choice -ne 'AUTO') { return $choice }
-    if ($printer -and $printer.State -in 'printing', 'paused') { return 'PRINTER' }
     $front = Get-Front
     if ($front -eq 'cs2') { return 'CS2' }
+    if ($printer -and $printer.State -in 'printing', 'paused') { return 'PRINTER' }
     if (Test-Call) { return 'DISCORD' }
     # A pause keeps the Spotify screen for 30 s, so Play is still under the knob.
     if ($state.Playing) { $script:playedAt = $now }

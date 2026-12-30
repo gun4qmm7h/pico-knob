@@ -19,7 +19,7 @@ Example screen, drawn by the program on a PC. The lyric lines are placeholder te
 
 ## The other screens
 
-Press the knob twice to open the list. AUTO shows the first that applies: a running print, CS2 in front, a Discord call, playing music, then Claude in front.
+Press the knob twice to open the list. AUTO shows the first that applies: CS2 in front, a running print, a Discord call, playing music, then Claude in front.
 
 | Screen | Shows | Buttons |
 |---|---|---|
