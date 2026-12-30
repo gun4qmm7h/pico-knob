@@ -295,8 +295,17 @@ def draw_view_button(i):
         rect(x, y, x + w - 1, y + h - 1, fill)
         if color:
             rect(x, y, x + 7, y + h - 1, color)
+        on, left = len(label), x + (w - 12 * len(label)) // 2
+        if adjusting and i == view_selected:  # the volume fills the button from the left
+            end = x + w * max(0, song["vol"]) // 100
+            if end < x + w:
+                rect(end, y, x + w - 1, y + h - 1, THEME["button"])
+            on = min(on, max(0, (end - left) // 12))
         if not draw_icon(label, x + w // 2, ink):
-            text(x + (w - 12 * len(label)) // 2, y + h // 2 - 12, label, F12x24, ink)
+            if on:
+                text(left, y + h // 2 - 12, label[:on], F12x24, ink)
+            if label[on:]:
+                text(left + 12 * on, y + h // 2 - 12, label[on:], F12x24, THEME["icon"])
 
 def draw_view_buttons():
     for i in range(len(view_buttons)):
