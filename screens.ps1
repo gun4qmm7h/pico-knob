@@ -4,7 +4,7 @@ $printerUrl = 'http://printer.local'
 if (Test-Path "$PSScriptRoot\local.ps1") { . "$PSScriptRoot\local.ps1" }  # your own address, not in Git
 $printer = $null; $cs = $null; $csAt = [DateTime]::MinValue; $discord = $null; $callLog = @()
 $claude = [ordered]@{}  # session id -> @{ Name; State; At }
-$choice = 'AUTO'; $listUntil = [DateTime]::MinValue; $confirm = $false;
+$choice = 'AUTO'; $listUntil = [DateTime]::MinValue; $listAt = [DateTime]::MinValue; $confirm = $false;
 $alerts = New-Object System.Collections.Generic.Queue[hashtable]; $alert = $null; $alertUntil = [DateTime]::MinValue
 $printTask = $null; $printAt = [DateTime]::MinValue
 $sentHead = $null; $sentBlocks = @{}; $sentView = 'SPOTIFY'
@@ -67,8 +67,16 @@ function Receive-Post($context) {
     $body = $reader.ReadToEnd(); $reader.Dispose()
     $context.Response.StatusCode = 200; $context.Response.Close()
     try { $data = $body | ConvertFrom-Json } catch { return $true }
-    switch ($path) { '/cs2' { $script:cs = $data; $script:csAt = [DateTime]::Now } '/claude' { Update-Claude $data } '/discord' { Update-Discord $data } }
+    switch ($path) { '/cs2' { Update-Cs $data } '/claude' { Update-Claude $data } '/discord' { Update-Discord $data } }
     $true
+}
+# CS2 sends "planted" without a time, so the count starts at that message. It can arrive late:
+# count from 39 s, not 40. No count when this script did not see the plant itself.
+$bombAt = $null
+function Update-Cs($data) {
+    if ($data.round.bomb -ne 'planted') { $script:bombAt = $null }
+    elseif ($cs.round -and $cs.round.bomb -ne 'planted' -and ([DateTime]::Now - $csAt).TotalSeconds -lt 15) { $script:bombAt = [DateTime]::Now }
+    $script:cs = $data; $script:csAt = [DateTime]::Now
 }
 function Update-Claude($e) {
     $id = "$($e.session_id)"; if (-not $id) { return }
@@ -88,14 +96,15 @@ function Update-Claude($e) {
     }
 }
 
-# The Vencord plugin (vencord-plugin folder) sends the call: { channel, people: [{ id, name, me, speaking, serverMute, serverDeaf, selfMute, selfDeaf }] }.
+# The Vencord plugin (vencord-plugin folder) sends the call: { id, channel, viewers, people: [{ id, name, speaking, serverMute, serverDeaf, selfMute, selfDeaf, live, camera }] }.
+# viewers: the names of who watches your screen, or null when you do not share.
 function Update-Discord($call) {
     $old = $script:discord
     if ($old -and $old.Channel -and $old.Id -eq $call.id) {  # no news about the people who were there first
         foreach ($p in $call.people) { if ($p.id -notin $old.People.id) { Add-CallNews $p.name 'joined'; Add-Alert 'JOINED YOUR CALL' $p.name $appColor.DISCORD } }
         foreach ($p in $old.People) { if ($p.id -notin $call.people.id) { Add-CallNews $p.name 'left' } }
     } else { $script:callLog = @() }
-    $script:discord = @{ Id = $call.id; Channel = "$($call.channel)"; People = @($call.people); At = [DateTime]::Now }
+    $script:discord = @{ Id = $call.id; Channel = "$($call.channel)"; People = @($call.people); Viewers = $call.viewers; At = [DateTime]::Now }
 }
 function Add-CallNews([string]$name, [string]$what) { $script:callLog = @(@("$((Get-Date).ToString('h:mm tt'))  $name $what") + $callLog | Select-Object -First 2) }
 # The plugin repeats itself every 15 s, so an old message means that Discord closed.
@@ -108,14 +117,55 @@ function Get-Front {
     try { [Diagnostics.Process]::GetProcessById($id).ProcessName } catch { '' }
 }
 
-# The person rows: a colored bar and "TALKING" for who talks.
-function Person($p, [int]$x, [int]$y, [int]$max) {
-    if ($p.Speaking) { Box $x $y ($x + 5) ($y + 23) $green }
-    T ($x + 14) $y $p.Name 12 $(if ($p.Speaking) { $white } else { $gray }) $max
-    $at = $x + 14 + 12 * [math]::Min($max, (ConvertTo-Ascii $p.Name).Length) + 8
-    # The colors of Discord: red for what the server did, white for what the person did.
-    $label, $color = if ($p.speaking) { 'TALKING', $green } elseif ($p.serverDeaf) { 'SRV DEAF', $red } elseif ($p.serverMute) { 'SRV MUTE', $red } elseif ($p.selfDeaf) { 'DEAFENED', $white } elseif ($p.selfMute) { 'MUTED', $white } elseif ($p.me) { 'MIC ON', $gray }
-    if ($label) { T $at ($y + 4) $label 8 $color }
+# One person row, $wide px: a green bar and "TALKING" for who talks, then the marks of Discord.
+# Red is what the server did, white is what the person did. Deafened people are muted too.
+function Person($p, [int]$x, [int]$y, [int]$wide) {
+    $marks = @(
+        if ($p.speaking) { 'talk' } else {
+            if ($p.serverMute) { "mute,$red" } elseif ($p.selfMute -or $p.selfDeaf) { "mute,$white" }
+            if ($p.serverDeaf) { "deaf,$red" } elseif ($p.selfDeaf) { "deaf,$white" }
+        }
+        if ($p.camera) { "cam,$white" }
+        if ($p.live) { 'live' })
+    $size = 0; foreach ($m in $marks) { $size += $(switch ($m) { 'talk' { 64 } 'live' { 46 } default { 30 } }) }
+    $max = [math]::Min(11, [int][math]::Floor(($wide - 22 - $size) / 12))  # a long name gives way to the marks
+    if ($p.speaking) { Box $x $y ($x + 5) ($y + 23) $green }
+    T ($x + 14) $y $p.name 12 $(if ($p.speaking) { $white } else { $gray }) $max
+    $at = $x + 22 + 12 * [math]::Min($max, (ConvertTo-Ascii $p.name).Length)
+    foreach ($m in $marks) {
+        switch ($m) {
+            'talk' { T $at ($y + 4) 'TALKING' 8 $green; $at += 64 }
+            'live' { Box $at ($y + 2) ($at + 39) ($y + 21) $red; T ($at + 4) ($y + 4) 'LIVE' 8 $white; $at += 46 }
+            default { "i,$at,$y,$m,"; $at += 30 }
+        }
+    }
+}
+# Who watches your screen share: "WATCHING YOU: Sam, Kay". Empty when you do not share.
+function Get-Watchers {
+    if (-not (Test-Call) -or $null -eq $discord.Viewers) { return '' }
+    if ($discord.Viewers.Count) { "$($discord.Viewers.Count) WATCHING: $($discord.Viewers -join ', ')" } else { 'NOBODY WATCHES YOUR SCREEN' }
+}
+# Two lines of at most $n characters, split at a space when possible.
+function Split-Two([string]$s, [int]$n) {
+    if ($s.Length -le $n) { return $s, '' }
+    $cut = $s.LastIndexOf(' ', $n); if ($cut -le 0) { $cut = $n }
+    $s.Substring(0, $cut), $s.Substring($cut).Trim()
+}
+# The song beside the CS2 score: title, artist, progress and lyric. The fields are those of the "S" line.
+function Get-Music {
+    $f = "$($state.Line)" -split "`t"
+    if ($f[0] -ne 'S') { return Block 'title' '266,14,479,65' @(T 280 14 'No music' 12 $gray) }
+    $a, $b = Split-Two $f[1] 16
+    $width = if ([int]$f[5] -gt 0) { [int][math]::Min(184, 184 * [int]$f[4] / [int]$f[5]) } else { 0 }
+    $time = { param($t) '{0}:{1:00}' -f [math]::Floor($t / 60), ($t % 60) }
+    $end = & $time ([int]$f[5])
+    $bar = @(Box 280 98 463 103 $line); if ($width) { $bar += Box 280 98 (279 + $width) 103 $(if ($f[3] -eq '1') { $green } else { $gray }) }
+    $l1, $l2 = Split-Two $f[7] 19
+    Block 'title' '266,14,479,65' @((T 280 14 $a 12 $white 16), (T 280 40 $b 12 $white 16))
+    Block 'artist' '266,68,479,89' @(T 280 68 $f[2] 10 $gray 19)
+    Block 'bar' '280,98,463,103' $bar
+    Block 'time' '280,107,463,122' @((T 280 107 (& $time ([int]$f[4])) 8 $gray), (T (464 - 8 * $end.Length) 107 $end 8 $gray))
+    Block 'lyric' '266,126,479,169' @((T 280 126 $l1 10 $green 19), (T 280 148 $l2 10 $green 19))
 }
 function Get-PrintText { if ($printer -and $printer.State -in 'printing', 'paused') { "PRINT $($printer.Percent)%  $(if ($printer.Left -ge 0) { Format-Left $printer.Left })" } else { '' } }
 
@@ -131,7 +181,8 @@ function Get-View([string]$name) {
             $end = if ($p.State -eq 'printing' -and $p.Left -ge 0) { "DONE AT $((Get-Date).AddSeconds($p.Left).ToString('h:mm tt'))" } else { $p.State.ToUpper() }
             $bar = 16 + [int](4.47 * $p.Percent)
             return @{ Name = $name; Bg = $bg
-                Buttons = @(if ($active) { Row @($(if ($p.State -eq 'paused') { 'RESUME' } else { 'PAUSE' }), 'CANCEL') })
+                # The small home button is first, so a stray press opens the list and never touches the print.
+                Buttons = @('16,200,56,56,0,HOME'; if ($active) { "80,200,188,56,0,$(if ($p.State -eq 'paused') { 'RESUME' } else { 'PAUSE' })"; '276,200,188,56,0,CANCEL' })
                 Blocks = @($strip
                     (Block 'file' '16,16,463,43' @(T 16 16 $p.File 14 $gray 32))
                     (Block 'pct' '16,54,175,117' @(T 16 54 "$($p.Percent)%" 32 $white))
@@ -161,26 +212,46 @@ function Get-View([string]$name) {
                     $blocks += Block 'kda' '16,108,255,131' @(T 16 108 "K $($k.kills)  D $($k.deaths)  A $($k.assists)" 12 $white 20)
                     $blocks += Block 'money' '16,138,255,161' @((T 16 138 "`$$($csMine.St.money)" 12 $green), (T 100 142 "MVP $($k.mvps)  THIS ROUND $($csMine.St.round_kills)" 8 $gray 19))
                 }
-                $bomb = switch ($cs.round.bomb) { 'planted' { 'BOMB PLANTED'; $red } 'defused' { 'BOMB DEFUSED'; $blue } 'exploded' { 'BOMB EXPLODED'; $red } }
-                $blocks += Block 'bomb' '16,168,247,191' $(if ($bomb) { @((Box 16 168 247 191 $bomb[1]), (T 24 168 $bomb[0] 12 $dark)) } else { @() })
+                $bomb = switch ($cs.round.bomb) { 'planted' { 'BOMB PLANTED'; $amber } 'defused' { 'BOMB DEFUSED'; $blue } 'exploded' { 'BOMB EXPLODED'; $red } }
+                $items = @()
+                if ($bomb) {
+                    $end = 247
+                    if ($cs.round.bomb -eq 'planted' -and $bombAt) {
+                        $sec = [math]::Max(0, [int][math]::Ceiling(39 - ([DateTime]::Now - $bombAt).TotalSeconds))
+                        $bomb = "BOMB ~${sec}s", $(if ($sec -le 10) { $red } else { $amber })  # 10 s: a defuse without a kit
+                        $end = 135 + [int](112 * $sec / 39)
+                    }
+                    $items = @((Box 16 168 135 191 $bomb[1]), (T 24 168 $bomb[0] 12 $dark))
+                    if ($end -gt 135) { $items = @(Box 16 168 $end 191 $bomb[1]) + $items[1] }
+                }
+                $blocks += Block 'bomb' '16,168,247,191' $items
             } else { $blocks += Block 'map' '16,14,255,191' @(T 16 80 'Not in a match' 12 $gray) }
-            # Who talks comes first: only four rows fit.
-            $people = @(Get-People | Sort-Object { -not $_.Speaking } | Select-Object -First 4)
-            $rows = @(Box 256 14 257 191 $line)
-            if ($people) { for ($i = 0; $i -lt $people.Count; $i++) { $rows += Person $people[$i] 266 (14 + 30 * $i) 10 } } else { $rows += T 280 14 'No call' 12 $gray }
-            $blocks += Block 'people' '256,14,479,137' $rows
-            $blocks += Block 'song' '266,144,479,191' @((T 280 144 $songTitle 10 $gray 19), (T 280 172 (Get-PrintText) 8 $gray 24))
+            $blocks += Block 'line' '256,14,257,191' @(Box 256 14 257 191 $line)
+            $print = T 280 172 (Get-PrintText) 8 $gray 24
+            if (Test-Call) {
+                # Who talks comes first: only four rows fit.
+                $people = @(Get-People | Sort-Object { -not $_.Speaking } | Select-Object -First 4)
+                $rows = @(for ($i = 0; $i -lt $people.Count; $i++) { Person $people[$i] 266 (14 + 29 * $i) 214 })
+                $blocks += Block 'people' '266,14,479,125' $rows
+                $blocks += Block 'watch' '266,127,479,142' @(T 280 127 (Get-Watchers) 8 $red 24)
+                $blocks += Block 'song' '266,144,479,191' @((T 280 144 $songTitle 10 $gray 19), $print)
+            } else {
+                # No call: the music gets the space.
+                $blocks += Get-Music
+                $blocks += Block 'print' '266,172,479,191' @($print)
+            }
             return @{ Name = $name; Bg = $bg; Buttons = @(Row @('PLAY', 'NEXT', 'VOL')); Blocks = $blocks }
         }
         'DISCORD' {
             $people = @(Get-People); $rows = @()
             $title = if (Test-Call) { $discord.Channel } else { 'You are not in a call' }
-            for ($i = 0; $i -lt [math]::Min(10, $people.Count); $i++) { $rows += Person $people[$i] (16 + 232 * ($i % 2)) (60 + 30 * [math]::Floor($i / 2)) 11 }
+            for ($i = 0; $i -lt [math]::Min(10, $people.Count); $i++) { $rows += Person $people[$i] (16 + 232 * ($i % 2)) (64 + 30 * [math]::Floor($i / 2)) 232 }
             $count = if ($people) { "$($people.Count) IN CALL" } else { '' }
             $log = @(for ($i = 0; $i -lt $callLog.Count; $i++) { T 16 (222 + 22 * $i) $callLog[$i] 10 $gray 44 })
             return @{ Name = $name; Bg = $bg; Buttons = @(); Blocks = @($strip
                 (Block 'title' '16,16,479,43' @((T 16 16 $title 14 $white 25), (T 380 22 $count 8 $gray)))
-                (Block 'people' '16,60,479,209' $rows)
+                (Block 'watch' '16,45,479,60' @(T 16 45 (Get-Watchers) 8 $red 57))
+                (Block 'people' '16,64,479,211' $rows)
                 (Block 'log' '16,222,479,265' $log)) }
         }
         'CLAUDE' {
@@ -223,7 +294,9 @@ function Select-View {
 }
 function Send-View($port, $view) {
     $head = "V`t$($view.Name)`t$($view.Bg)" + (-join ($view.Buttons | ForEach-Object { "`t$_" }))
-    if ($head -ne $sentHead) { $script:sentHead = $head; $script:sentBlocks = @{}; $queue.Clear(); $port.Write("$head`n") }
+    # Other blocks than before: start with a clear screen, or an old block stays.
+    $layout = $head + "`n" + (($view.Blocks | ForEach-Object { ($_ -split "`t", 3)[1] }) -join ',')
+    if ($layout -ne $sentHead) { $script:sentHead = $layout; $script:sentBlocks = @{}; $queue.Clear(); $port.Write("$head`n") }
     foreach ($b in $view.Blocks) {
         $key = ($b -split "`t", 3)[1]
         if ($sentBlocks[$key] -ne $b) { $sentBlocks[$key] = $b; $port.Write("$b`n") }
@@ -232,10 +305,15 @@ function Send-View($port, $view) {
 }
 
 function Invoke-Button([string]$view, [string]$label) {
-    if ($view -eq 'LIST') { $script:listUntil = [DateTime]::MinValue; if ($appColor.Contains($label)) { $script:choice = $label }; return }
+    if ($view -eq 'LIST') {
+        # A slow double press on HOME: its second press must not pick the first item.
+        if (([DateTime]::Now - $listAt).TotalSeconds -lt 1) { return }
+        $script:listUntil = [DateTime]::MinValue; if ($appColor.Contains($label)) { $script:choice = $label }; return
+    }
     if ($view -eq 'ALERT') { $script:alertUntil = [DateTime]::MinValue; return }
     if ($view -eq 'CONFIRM') { $script:confirm = $false; if ($label -eq 'CANCEL PRINT') { Send-Printer 'cancel' }; return }
     switch ($label) {
+        'HOME' { $script:listAt = [DateTime]::Now; $script:listUntil = $listAt.AddSeconds(15) }
         'PLAY' { Invoke-Spotify 'play' }
         'NEXT' { Invoke-Spotify 'next' }
         'PAUSE' { Send-Printer 'pause' }

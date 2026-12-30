@@ -204,7 +204,7 @@ def columns(x, heights, color):
         rect(x + 5 * i, 228 - h // 2, x + 5 * i + 4, 227 + h // 2, color)
 
 def draw_icon(label, cx, ink):
-    """Draws prev, play, pause or next at cx. False: not an icon."""
+    """Draws prev, play, pause, next or home at cx. False: not an icon."""
     if label == "prev":
         rect(cx - 12, 216, cx - 9, 239, ink)
         columns(cx - 6, (6, 12, 18, 24), ink)
@@ -216,6 +216,12 @@ def draw_icon(label, cx, ink):
     elif label == "pause":
         rect(cx - 10, 216, cx - 4, 239, ink)
         rect(cx + 3, 216, cx + 9, 239, ink)
+    elif label == "home":
+        for i in range(6):  # roof
+            rect(cx - 2 - 2 * i, 216 + 2 * i, cx + 1 + 2 * i, 217 + 2 * i, ink)
+        rect(cx - 9, 228, cx + 8, 231, ink)
+        rect(cx - 9, 232, cx - 4, 239, ink)  # the door stays open between these two
+        rect(cx + 3, 232, cx + 8, 239, ink)
     else:
         return False
     return True
@@ -278,8 +284,8 @@ def draw_view_button(i):
         label = "VOL --" if song["vol"] < 0 else "VOL%3d" % song["vol"]
     elif label == "PLAY":
         label = "pause" if song["playing"] else "play"
-    elif label == "NEXT":
-        label = "next"
+    elif label in ("NEXT", "HOME"):
+        label = label.lower()
     if changed("view%d" % i, (fill, label)):
         rect(x, y, x + w - 1, y + h - 1, fill)
         if color:
@@ -307,8 +313,27 @@ def open_view(f):
     rect(0, 0, 479, 271, view_bg)
     draw_view_buttons()
 
+# 12 x 12 shapes, drawn twice as large. mark() adds the diagonal line, except on the camera.
+MARKS = {
+    "mute": ("....####....", "....####....", "....####....", "....####....", "..#.####.#..", "..#.####.#..",
+             "..#..##..#..", "...#....#...", "....####....", ".....##.....", ".....##.....", "...######..."),
+    "deaf": ("............", "...######...", "..#......#..", ".#........#.", ".#........#.", "#..........#",
+             "###......###", "###......###", "###......###", "###......###", "##........##", "............"),
+    "cam": ("............", "............", "............", "########...#", "########..##", "########.###",
+            "########.###", "########..##", "########...#", "............", "............", "............"),
+}
+
+def mark(x, y, name, color):
+    for row, line in enumerate(MARKS[name]):
+        on = [c == "#" for c in line]
+        if name != "cam":
+            on = [(on[i] or i + row == 11) and abs(i + row - 11) != 1 for i in range(12)]
+        for a, b, lit in runs(on):
+            if lit:
+                rect(x + 2 * a, y + 2 * row, x + 2 * b - 1, y + 2 * row + 1, color)
+
 def draw_block(f):
-    """D name x0,y0,x1,y1 item...: item is "r,x0,y0,x1,y1,color" or "t,x,y,font,color,text"."""
+    """D name x0,y0,x1,y1 item...: item is "r,x0,y0,x1,y1,color", "t,x,y,font,color,text" or "i,x,y,mark,color,"."""
     if not changed("block " + f[1], f[2:]):
         return
     rect(*[int(v) for v in f[2].split(",")], view_bg)
@@ -316,6 +341,8 @@ def draw_block(f):
         kind, a, b, c, d, e = item.split(",", 5)
         if kind == "r":
             rect(int(a), int(b), int(c), int(d), int(e, 16))
+        elif kind == "i":
+            mark(int(a), int(b), c, int(d, 16))
         elif e:
             text(int(a), int(b), e, int(c), int(d, 16))
 
@@ -479,6 +506,10 @@ while True:
     if clicked_at is not None and (step or time.monotonic() - clicked_at >= DOUBLE) and down_at is None and not event:
         clicked_at = None
         press()  # before the turn, so it runs the button that was selected
+    # Back to the safe first button, so a stray press later cannot pause or cancel a print.
+    if view == "PRINTER" and view_selected and clicked_at is None and down_at is None and time.monotonic() - moved_at > 10:
+        view_selected = 0
+        draw_view_buttons()
     if step:
         moved_at = time.monotonic()
         spoiled = True
