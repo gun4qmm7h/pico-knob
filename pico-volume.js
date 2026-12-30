@@ -4,16 +4,14 @@
     if (!window.Spicetify?.Player?.setVolume) return setTimeout(picoVolume, 300);
     function connect() {
         const socket = new WebSocket("ws://localhost:8766/");
-        let last;
-        const timer = setInterval(() => {
-            const volume = Math.round(Spicetify.Player.getVolume() * 100);
-            if (socket.readyState === 1 && volume !== last) socket.send(String((last = volume)));
-        }, 200);
         socket.onmessage = (event) => {
+            if (event.data === "?") return socket.send(String(Math.round(Spicetify.Player.getVolume() * 100)));
             const volume = Number(event.data);
             if (volume >= 0 && volume <= 100) Spicetify.Player.setVolume(volume / 100);
         };
-        socket.onclose = () => { clearInterval(timer); setTimeout(connect, 2000); };
+        // No timers here: Spotify slows them to about one a minute while its window is covered.
+        // A refused connection takes about 2 s, so this does not retry too fast.
+        socket.onclose = connect;
     }
     connect();
 })();

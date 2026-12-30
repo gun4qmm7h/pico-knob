@@ -1,6 +1,6 @@
 # pico-knob
 
-A Spotify "now playing" screen and control knob. It uses a Raspberry Pi Pico 2 W and the screen and knob from a Creality Ender 3 V2 3D printer. It connects to a Windows PC with one USB cable.
+A small second screen and control knob: Spotify, 3D printer, CS2, Discord calls and Claude Code. It uses a Raspberry Pi Pico 2 W and the screen and knob from a Creality Ender 3 V2 3D printer. It connects to a Windows PC with one USB cable.
 
 ![Example screen playing a song](screen.png)
 
@@ -14,7 +14,28 @@ Example screen, drawn by the program on a PC. The lyric lines are placeholder te
 - The buttons control Spotify only, not YouTube or other players.
 - Select Volume and press: turning now changes Spotify's own volume. The bar goes from gray to white. At 100 it turns green and shows MAX.
 - Hold the knob for one second to turn the screen off or on. Press again to leave.
+- Press the knob twice for the screen list. AUTO follows what you do. Another choice stays until you change it.
 - Spotify's window does not come to the front when the volume changes.
+
+## The other screens
+
+Press the knob twice to open the list. AUTO shows the first that applies: a running print, a Discord call, playing music, then CS2 or Claude when it is in front.
+
+| Screen | Shows | Buttons |
+|---|---|---|
+| Printer | percent, time left, end time, temperatures | Pause, Cancel (asks first) |
+| CS2 | team score, your stats, money, bomb, who talks | Play, Next, Volume |
+| Discord | who is in the call, who talks, who joined or left | none |
+| Claude | tasks that work, wait or are done | Open Claude |
+
+Alerts cover any screen for 5 seconds: print finished, failed or paused, someone joined your call, Claude waits or is done.
+
+Setup of each part:
+
+- **Printer:** make a file `local.ps1` next to `screens.ps1` with one line: `$printerUrl = 'http://<printer address>'` (Moonraker on port 7125). Git ignores this file.
+- **CS2:** copy `gamestate_integration_picoknob.cfg` to `game/csgo/cfg` in the CS2 folder. CS2 gives your own stats only, not the full scoreboard.
+- **Discord:** copy `vencord-plugin/picoKnob` to `src/userplugins` in a Vencord source folder, run `pnpm build` and restart Discord.
+- **Claude:** add a hook that sends its input to `http://localhost:8766/claude`, for `UserPromptSubmit`, `Stop`, `Notification`, `SessionEnd`, and `PreToolUse` and `PostToolUse` with the matcher `AskUserQuestion`.
 
 ## What you need
 
@@ -92,6 +113,7 @@ powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "C:\
 ## How it works
 
 - `pico_knob.py` (Pico) draws the screen and reads the knob.
+- `screens.ps1` (PC) plans the other screens. The Pico only draws the blocks and buttons that it gets.
 - `code.py` (Pico) runs `pico_knob.py` and starts it again if it stops.
 - `spotify.ps1` (PC) reads the current song from Windows and sends it to the Pico over USB serial.
 - The screen link is slow, so the PC plans the cover art: it picks 32 colors and sends rectangles.
@@ -99,7 +121,7 @@ powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "C:\
 
 ## Privacy
 
-The script sends the song title, artist and length to [lrclib.net](https://lrclib.net) to get the lyrics. Nothing else leaves your PC.
+The script sends the song title, artist and length to [lrclib.net](https://lrclib.net) to get the lyrics. It asks your printer for its status on your home network. CS2, Discord and Claude data stay on your PC.
 
 ## Problems
 

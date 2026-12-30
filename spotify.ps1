@@ -1,5 +1,5 @@
 # Sends the Spotify song, time, cover art and volume to the Pico screen.
-# Changes Spotify's volume when the Pico asks.
+# Changes Spotify's volume when the Pico asks. screens.ps1 adds the printer, CS2, Discord and Claude screens.
 # Run in Windows PowerShell 5.1. -Once prints one reading, saves art-preview.png to %TEMP% and exits.
 param([switch]$Once)
 
@@ -112,10 +112,10 @@ public static class Art {
 '@
 
 # Volume goes through the Spicetify extension pico-volume.js, so Spotify's window never moves.
-# The extension connects here and sends the volume (0-100). Sending it a number sets the volume.
+# The extension connects here. It answers "?" with the volume (0-100). Sending it a number sets the volume.
 $none = [Threading.CancellationToken]::None
 $incoming = New-Object 'ArraySegment[byte]' -ArgumentList @(, (New-Object byte[] 16))
-$listener = $null; $socket = $null; $volume = -1
+$listener = $null; $socket = $null; $volume = -1; $asked = [DateTime]::MinValue
 function Update-Volume {
     if ($script:accept.IsCompleted) {
         $done = $script:accept
@@ -126,7 +126,7 @@ function Update-Volume {
             $script:socket = $context.AcceptWebSocketAsync([NullString]::Value).Result.WebSocket
             $script:receive = $script:socket.ReceiveAsync($incoming, $none)
             Write-Host "volume extension connected"
-        } else {
+        } elseif (-not (Receive-Post $context)) {
             Write-Host "refused a connection from: $($context.Request.Headers['Origin'])"
             $context.Response.StatusCode = 403; $context.Response.Close()
         }
@@ -140,13 +140,13 @@ function Update-Volume {
             $script:receive = $script:socket.ReceiveAsync($incoming, $none)
         }
     }
+    if (([DateTime]::Now - $asked).TotalSeconds -ge 0.5) { $script:asked = [DateTime]::Now; Send-Spotify '?' }
 }
-function Set-SpotifyVolume([int]$level) {
+function Send-Spotify([string]$text) {
     if (-not $socket) { return }
-    $bytes = [Text.Encoding]::ASCII.GetBytes("$level")
+    $bytes = [Text.Encoding]::ASCII.GetBytes($text)
     try {
         if (-not $socket.SendAsync((New-Object 'ArraySegment[byte]' -ArgumentList @(, $bytes)), 'Text', $true, $none).Wait(2000)) { throw 'Spotify did not take the volume.' }
-        $script:volume = $level
     } catch {  # Spotify closed or restarted: the extension connects again
         $socket.Dispose(); $script:socket = $null; $script:volume = -1
     }
@@ -292,13 +292,16 @@ function Get-Art($props, [string]$preview) {
     @{ Head = "G`t$ends`t1"; Chunks = $chunks }
 }
 
+function Send-Chunks($port, $chunks) {
+    $queue.Clear()
+    foreach ($l in $chunks) { $queue.Enqueue($l) }
+    foreach ($i in 1..3) { if ($queue.Count) { $port.Write($queue.Dequeue() + "`n") } }
+    $script:sent = [DateTime]::Now
+}
 # Sends the colours and the song line, then three chunks of boxes. Each "next" from the Pico asks for one more.
 function Send-Art($port, $art, [string]$line) {
     foreach ($l in $art.Head, $line) { $port.Write($l + "`n") }
-    $script:queue = New-Object System.Collections.Generic.Queue[string]
-    foreach ($l in $art.Chunks) { $script:queue.Enqueue($l) }
-    foreach ($i in 1..3) { if ($queue.Count) { $port.Write($queue.Dequeue() + "`n") } }
-    $script:sent = [DateTime]::Now
+    Send-Chunks $port $art.Chunks
     $script:artStart = [DateTime]::Now; $script:artBoxes = [int](($art.Chunks -join '').Length / 12)
 }
 
@@ -314,6 +317,8 @@ if ($Once) {
 }
 
 $port = $null
+$songTitle = ''
+. "$PSScriptRoot\screens.ps1"
 $rx = ''
 $queue = New-Object System.Collections.Generic.Queue[string]
 $next = Get-Date
@@ -336,7 +341,7 @@ while ($true) {
             $port.WriteTimeout = 20000  # the Pico reads slowly while it draws
             $port.Open()
             $port.Write("`n")  # end a line that an earlier copy of this script left half-sent
-            $sentKey = $null
+            $sentKey = $null; $sentHead = $null
             $rx = ''
         }
         # The Pico prints "vol <0-100>" for the knob, "next" after a sharp art row, and "hello" when its code starts.
@@ -355,26 +360,38 @@ while ($true) {
         $level = -1
         # The last part is not complete yet. It stays in $rx, or a command could run twice.
         foreach ($l in $lines | Select-Object -SkipLast 1) {
-            if ($l -match 'hello') { $sentKey = $null }
+            if ($l -match 'hello') { $sentKey = $null; $sentHead = $null }
+            if ($l -match '^list\s*$') { $listUntil = [DateTime]::Now.AddSeconds(15); $next = Get-Date }
+            if ($l -match '^btn (\S+) ?(.*?)\s*$') { try { Invoke-Button $Matches[1] $Matches[2] } catch { Write-Warning $_.Exception.Message; $mgr = $null }; $next = Get-Date }
             if ($l -match '^cmd (prev|play|next)\s*$') { try { Invoke-Spotify $Matches[1] } catch { Write-Warning $_.Exception.Message; $mgr = $null }; $next = (Get-Date).AddMilliseconds(100); $fastUntil = (Get-Date).AddSeconds(2) }
             if ($l -match '^next\s*$' -and $queue.Count) { $port.Write($queue.Dequeue() + "`n"); $sent = [DateTime]::Now
-                if (-not $queue.Count) { "cover: about $artBoxes boxes in $([math]::Round(($sent - $artStart).TotalSeconds, 1)) s" } }
+                if (-not $queue.Count -and $sentView -eq 'SPOTIFY') { "cover: about $artBoxes boxes in $([math]::Round(($sent - $artStart).TotalSeconds, 1)) s" } }
             if ($l -match '^vol (\d+)\s*$') { $level = [int]$Matches[1] }
         }
-        if ($level -ge 0) { Set-SpotifyVolume $level }
+        if ($level -ge 0) { Send-Spotify $level; if ($socket) { $volume = $level } }
         # A lost "next" must not stop the cover.
         if ($queue.Count -and ([DateTime]::Now - $sent).TotalSeconds -gt 2) {
             $port.Write($queue.Dequeue() + "`n")
             $sent = [DateTime]::Now
         }
+        try { Update-Printer } catch { Write-Warning $_.Exception.Message }
         # Send at once when the next lyric line is due.
         if ($state.Playing -and (Get-LyricLine $lyrics ($state.Pos + ((Get-Date) - $state.Read).TotalSeconds)) -ne $state.Lyric) { $next = Get-Date }
         if ((Get-Date) -lt $next) { Start-Sleep -Milliseconds 30; continue }
         try { $state = Get-State } catch {  # not a serial fault: keep the port, ask Windows again
             Write-Warning $_.Exception.Message
-            $mgr = $null; $state = $null; $next = (Get-Date).AddSeconds(1)
+            $mgr = $null; $state = $null
+        }
+        if ($state.Props) { $songTitle = $state.Props.Title } elseif ($state) { $songTitle = '' }
+        $viewName = Select-View
+        if ($viewName -ne 'SPOTIFY') {
+            Send-View $port (Get-View $viewName)
+            $sentView = $viewName; $sentKey = $null
+            $next = (Get-Date).AddMilliseconds(250)
             continue
         }
+        if ($sentView -ne 'SPOTIFY') { $sentView = 'SPOTIFY'; $sentHead = $null; $queue.Clear() }
+        if (-not $state) { $next = (Get-Date).AddSeconds(1); continue }
         if ($state.Line -eq 'X') {
             $port.Write("X`n")
             $sentKey = $null; $late = $false; $queue.Clear()

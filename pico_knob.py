@@ -260,14 +260,63 @@ def repaint():
             draw_cover()
     render()
 
+# The other screens: spotify.ps1 plans them, the Pico only draws blocks and buttons.
+view, view_bg, view_buttons, view_selected = None, 0, [], 0  # view None: the Spotify screen
+
+def draw_view_button(i):
+    x, y, w, h, color, label = view_buttons[i]
+    fill, ink = THEME["button"], THEME["icon"]
+    if i == view_selected:
+        fill, ink = THEME["progress"] if adjusting else THEME["selected"], THEME["selected_icon"]
+    if label == "VOL":
+        label = "VOL --" if song["vol"] < 0 else "VOL%3d" % song["vol"]
+    if changed("view%d" % i, (fill, label)):
+        rect(x, y, x + w - 1, y + h - 1, fill)
+        if color:
+            rect(x, y, x + 7, y + h - 1, color)
+        text(x + (w - 12 * len(label)) // 2, y + h // 2 - 12, label, F12x24, ink)
+
+def draw_view_buttons():
+    for i in range(len(view_buttons)):
+        draw_view_button(i)
+
+def open_view(f):
+    """V name background button...: button is "x,y,w,h,color,label"."""
+    global view, view_bg, view_buttons, view_selected, adjusting
+    buttons = []
+    for item in f[3:]:
+        b = item.split(",", 5)
+        buttons.append((int(b[0]), int(b[1]), int(b[2]), int(b[3]), int(b[4], 16), b[5]))
+    if f[1] != view:
+        view_selected = 0
+    view, view_bg, view_buttons, adjusting = f[1], int(f[2], 16), buttons, False
+    view_selected = min(view_selected, max(0, len(buttons) - 1))
+    art_chunks.clear()
+    shown.clear()
+    rect(0, 0, 479, 271, view_bg)
+    draw_view_buttons()
+
+def draw_block(f):
+    """D name x0,y0,x1,y1 item...: item is "r,x0,y0,x1,y1,color" or "t,x,y,font,color,text"."""
+    if not changed("block " + f[1], f[2:]):
+        return
+    rect(*[int(v) for v in f[2].split(",")], view_bg)
+    for item in f[3:]:
+        kind, a, b, c, d, e = item.split(",", 5)
+        if kind == "r":
+            rect(int(a), int(b), int(c), int(d), int(e, 16))
+        elif e:
+            text(int(a), int(b), e, int(c), int(d, 16))
+
 def power():
     """Long press: screen off or on. The knob and buttons keep working."""
     global off
     if off:
         off = False
         send(BACKLIGHT)
-        repaint()
-        print("hello")  # spotify.ps1 sends the cover again
+        if view is None:
+            repaint()
+        print("hello")  # spotify.ps1 sends the cover or the other screen again
     else:
         send(b"\x01", word(0))
         send(b"\x30\x00")
@@ -292,27 +341,37 @@ def draw_art():
             print("next")  # ready for the next chunk
 
 def handle(line):
-    global closed, adjusting, has_art, stale, heard_at
+    global closed, adjusting, has_art, stale, heard_at, view
     f = line.split("\t")
     heard_at = time.monotonic()
-    if f[0] == "G" and len(f) == 4:
+    if f[0] == "V" and len(f) >= 3:
+        open_view(f)
+    elif f[0] == "D" and len(f) >= 3 and view is not None:
+        draw_block(f)
+    elif f[0] == "N" and len(f) == 2 and view is not None:
+        if time.monotonic() - turned_at > 1:
+            song["vol"] = int(f[1])
+            draw_view_buttons()
+    elif f[0] == "G" and len(f) == 4:
+        if view is not None:
+            view, adjusting = None, False
         background[:] = [int(f[1], 16), int(f[2], 16)]
         has_art = f[3] == "1"
         stale = True  # the song line that follows repaints, once
         art_chunks.clear()
     elif f[0] == "X":
-        if not closed:
-            closed, adjusting = True, False
+        if not closed or view is not None:
+            view, closed, adjusting = None, True, False
             art_chunks.clear()
             repaint()
-    elif f[0] == "R" and len(f) == 2 and len(f[1]) % 12 == 0 and not closed:
+    elif f[0] == "R" and len(f) == 2 and len(f[1]) % 12 == 0 and view is None and not closed:
         todo = []  # 12 hex digits for each box: x0 y0 x1 y1 (in the cover) and color
         for i in range(0, len(f[1]), 12):
             v = int(f[1][i:i + 8], 16)
             todo.append((16 + (v >> 24), 16 + (v >> 16 & 255), 16 + (v >> 8 & 255), 16 + (v & 255), int(f[1][i + 8:i + 12], 16)))
         todo.reverse()
         art_chunks.append(todo)
-    elif f[0] == "S" and len(f) == 9:
+    elif f[0] == "S" and len(f) == 9 and view is None:
         song["title"], song["artist"] = f[1], f[2]
         if time.monotonic() - toggled_at > 1.5:  # Windows reports play and pause a little late
             song["playing"] = f[3] == "1"
@@ -350,6 +409,49 @@ stale = True  # repaint again with the first song
 print("hello")  # spotify.ps1 then sends the cover art again
 last = knob.position
 moved_at, down_at, down_time, spoiled = -10, None, 0, False
+clicked_at = None  # a single press waits here: a second press opens the screen list
+DOUBLE = 0.55  # seconds; 0.35 was too short for a normal double press
+
+def turn(step):
+    global selected, view_selected, pending, turned_at
+    if adjusting:
+        if song["vol"] >= 0:
+            song["vol"] = max(0, min(100, song["vol"] + 2 * step))
+            pending, turned_at = True, time.monotonic()
+            if view is None:
+                draw_volume_overlay()
+    elif view is None:
+        selected = max(0, min(3, selected + step))
+    elif view_buttons:
+        view_selected = max(0, min(len(view_buttons) - 1, view_selected + step))
+    if view is None:
+        draw_buttons()
+    else:
+        draw_view_buttons()
+
+def press():
+    global adjusting, toggled_at
+    if view is not None:
+        label = view_buttons[view_selected][5] if view_buttons else ""
+        if label == "VOL":
+            adjusting = not adjusting
+            draw_view_buttons()
+        else:
+            print("btn %s %s" % (view, label))
+    elif closed:
+        return
+    elif selected == 3:
+        adjusting = not adjusting
+        render()
+    else:
+        if time.monotonic() - heard_at < 15:
+            print("cmd " + ("prev", "play", "next")[selected])  # the PC tells Spotify only
+        else:
+            key((PREV, PLAY, NEXT)[selected])  # no script: a normal media key
+        if selected == 1:  # show the new icon now, the PC confirms it later
+            song["playing"], toggled_at = not song["playing"], time.monotonic()
+            render()
+
 while True:
     show()  # what the last pass drew
     read_serial()
@@ -358,18 +460,14 @@ while True:
     step = last - position  # this knob counts down when turned clockwise
     last = position
     event = button.events.get()
+    if clicked_at is not None and (step or time.monotonic() - clicked_at >= DOUBLE) and down_at is None and not event:
+        clicked_at = None
+        press()  # before the turn, so it runs the button that was selected
     if step:
         moved_at = time.monotonic()
         spoiled = True
-    if step and not closed:
-        if not adjusting:
-            selected = max(0, min(3, selected + step))
-            draw_buttons()
-        elif song["vol"] >= 0:
-            song["vol"] = max(0, min(100, song["vol"] + 2 * step))
-            pending, turned_at = True, time.monotonic()
-            draw_volume_overlay()
-            draw_buttons()
+        if view is not None or not closed:
+            turn(step)
     if pending and time.monotonic() - sent_at >= 0.15:
         print("vol %d" % song["vol"])  # the PC changes Spotify only, not Windows
         pending, sent_at = False, time.monotonic()
@@ -380,19 +478,13 @@ while True:
     elif event and down_at is not None:
         held = (event.timestamp - down_at) & 0x1FFFFFFF  # ms, the timestamp wraps
         down_at = None
-        if spoiled or held < 30 or closed:
+        if spoiled or held < 30:
             continue
-        if selected == 3:
-            adjusting = not adjusting
-            render()
+        if clicked_at is not None:
+            clicked_at = None
+            print("list")
         else:
-            if time.monotonic() - heard_at < 15:
-                print("cmd " + ("prev", "play", "next")[selected])  # the PC tells Spotify only
-            else:
-                key((PREV, PLAY, NEXT)[selected])  # no script: a normal media key
-            if selected == 1:  # show the new icon now, the PC confirms it later
-                song["playing"], toggled_at = not song["playing"], time.monotonic()
-                render()
+            clicked_at = time.monotonic()
     elif down_at is not None and not spoiled and time.monotonic() - down_time >= 0.8:
-        down_at = None  # the release that follows does nothing
+        down_at = clicked_at = None  # the release that follows does nothing
         power()
