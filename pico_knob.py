@@ -203,17 +203,8 @@ def columns(x, heights, color):
     for i, h in enumerate(heights):
         rect(x + 5 * i, 228 - h // 2, x + 5 * i + 4, 227 + h // 2, color)
 
-def draw_button(index, state):
-    """state: (look, label). look is "normal", "selected" or "dim"."""
-    if not changed("button%d" % index, state):
-        return
-    look, label = state
-    x = 16 + index * 114
-    cx = x + 53
-    fill = THEME[{"normal": "button", "selected": "selected", "dim": "dim_button"}[look]]
-    ink = THEME[{"normal": "icon", "selected": "selected_icon", "dim": "dim_icon"}[look]]
-    rect(x + 3, 200, x + 102, 255, fill)  # two rectangles make the cut corners
-    rect(x, 203, x + 105, 252, fill)
+def draw_icon(label, cx, ink):
+    """Draws prev, play, pause or next at cx. False: not an icon."""
     if label == "prev":
         rect(cx - 12, 216, cx - 9, 239, ink)
         columns(cx - 6, (6, 12, 18, 24), ink)
@@ -226,6 +217,21 @@ def draw_button(index, state):
         rect(cx - 10, 216, cx - 4, 239, ink)
         rect(cx + 3, 216, cx + 9, 239, ink)
     else:
+        return False
+    return True
+
+def draw_button(index, state):
+    """state: (look, label). look is "normal", "selected" or "dim"."""
+    if not changed("button%d" % index, state):
+        return
+    look, label = state
+    x = 16 + index * 114
+    cx = x + 53
+    fill = THEME[{"normal": "button", "selected": "selected", "dim": "dim_button"}[look]]
+    ink = THEME[{"normal": "icon", "selected": "selected_icon", "dim": "dim_icon"}[look]]
+    rect(x + 3, 200, x + 102, 255, fill)  # two rectangles make the cut corners
+    rect(x, 203, x + 105, 252, fill)
+    if not draw_icon(label, cx, ink):
         text(x + 17, 216, label, F12x24, ink)
 
 def draw_buttons():
@@ -270,11 +276,16 @@ def draw_view_button(i):
         fill, ink = THEME["progress"] if adjusting else THEME["selected"], THEME["selected_icon"]
     if label == "VOL":
         label = "VOL --" if song["vol"] < 0 else "VOL%3d" % song["vol"]
+    elif label == "PLAY":
+        label = "pause" if song["playing"] else "play"
+    elif label == "NEXT":
+        label = "next"
     if changed("view%d" % i, (fill, label)):
         rect(x, y, x + w - 1, y + h - 1, fill)
         if color:
             rect(x, y, x + 7, y + h - 1, color)
-        text(x + (w - 12 * len(label)) // 2, y + h // 2 - 12, label, F12x24, ink)
+        if not draw_icon(label, x + w // 2, ink):
+            text(x + (w - 12 * len(label)) // 2, y + h // 2 - 12, label, F12x24, ink)
 
 def draw_view_buttons():
     for i in range(len(view_buttons)):
@@ -348,10 +359,12 @@ def handle(line):
         open_view(f)
     elif f[0] == "D" and len(f) >= 3 and view is not None:
         draw_block(f)
-    elif f[0] == "N" and len(f) == 2 and view is not None:
+    elif f[0] == "N" and len(f) == 3 and view is not None:  # volume and playing
         if time.monotonic() - turned_at > 1:
             song["vol"] = int(f[1])
-            draw_view_buttons()
+        if time.monotonic() - toggled_at > 1.5:
+            song["playing"] = f[2] == "1"
+        draw_view_buttons()
     elif f[0] == "G" and len(f) == 4:
         if view is not None:
             view, adjusting = None, False
@@ -438,6 +451,9 @@ def press():
             draw_view_buttons()
         else:
             print("btn %s %s" % (view, label))
+            if label == "PLAY":  # show the new icon now, the PC confirms it later
+                song["playing"], toggled_at = not song["playing"], time.monotonic()
+                draw_view_buttons()
     elif closed:
         return
     elif selected == 3:

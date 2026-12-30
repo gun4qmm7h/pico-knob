@@ -15,7 +15,11 @@ function send() {
         return {
             id: s.userId,
             name: GuildMemberStore.getNick(channel.guild_id, s.userId) ?? (user ? UsernameUtils.getName(user) : "?"),
-            muted: s.mute || s.selfMute || s.deaf || s.selfDeaf || s.suppress,
+            me: s.userId === UserStore.getCurrentUser()?.id,
+            serverMute: s.mute || s.suppress,
+            serverDeaf: s.deaf,
+            selfMute: s.selfMute,
+            selfDeaf: s.selfDeaf,
             speaking: speaking.has(s.userId)
         };
     });

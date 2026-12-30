@@ -88,7 +88,7 @@ function Update-Claude($e) {
     }
 }
 
-# The Vencord plugin (vencord-plugin folder) sends the call: { channel, people: [{ id, name, muted, speaking }] }.
+# The Vencord plugin (vencord-plugin folder) sends the call: { channel, people: [{ id, name, me, speaking, serverMute, serverDeaf, selfMute, selfDeaf }] }.
 function Update-Discord($call) {
     $old = $script:discord
     if ($old -and $old.Channel -and $old.Id -eq $call.id) {  # no news about the people who were there first
@@ -113,7 +113,9 @@ function Person($p, [int]$x, [int]$y, [int]$max) {
     if ($p.Speaking) { Box $x $y ($x + 5) ($y + 23) $green }
     T ($x + 14) $y $p.Name 12 $(if ($p.Speaking) { $white } else { $gray }) $max
     $at = $x + 14 + 12 * [math]::Min($max, (ConvertTo-Ascii $p.Name).Length) + 8
-    if ($p.Speaking) { T $at ($y + 4) 'TALKING' 8 $green } elseif ($p.Muted) { T $at ($y + 4) 'MUTED' 8 $amber }
+    # The colors of Discord: red for what the server did, white for what the person did.
+    $label, $color = if ($p.speaking) { 'TALKING', $green } elseif ($p.serverDeaf) { 'SRV DEAF', $red } elseif ($p.serverMute) { 'SRV MUTE', $red } elseif ($p.selfDeaf) { 'DEAFENED', $white } elseif ($p.selfMute) { 'MUTED', $white } elseif ($p.me) { 'MIC ON', $gray }
+    if ($label) { T $at ($y + 4) $label 8 $color }
 }
 function Get-PrintText { if ($printer -and $printer.State -in 'printing', 'paused') { "PRINT $($printer.Percent)%  $(if ($printer.Left -ge 0) { Format-Left $printer.Left })" } else { '' } }
 
@@ -226,7 +228,7 @@ function Send-View($port, $view) {
         $key = ($b -split "`t", 3)[1]
         if ($sentBlocks[$key] -ne $b) { $sentBlocks[$key] = $b; $port.Write("$b`n") }
     }
-    if ($view.Buttons -match ',VOL$') { $port.Write("N`t$volume`n") }
+    if ($view.Buttons -match ',VOL$') { $port.Write("N`t$volume`t$([int][bool]$state.Playing)`n") }
 }
 
 function Invoke-Button([string]$view, [string]$label) {
