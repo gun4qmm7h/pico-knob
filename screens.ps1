@@ -82,17 +82,17 @@ function Receive-Post($context) {
     switch ($path) { '/cs2' { Update-Cs $data } '/claude' { Update-Claude $data } '/discord' { Update-Discord $data } }
     $true
 }
-# CS2 sends "planted" without a time, so the count starts at that message. It can arrive late:
-# count from 39 s, not 40. No count when this script did not see the plant itself.
-$bombAt = $null
+# CS2 sends "planted" without a time, so the count starts at that message.
+# Measured 2026-12-30: ten bombs exploded 38.6 to 40.9 s after it, mostly a delay in CS2. 38 also covers the time to draw.
+# No count when this script did not see the plant itself.
+$bombAt = $null; $bombLag = 0; $fuse = 38
 function Update-Cs($data) {
-    # The fuse is 40 s, so an explosion shows how late the "planted" message was.
+    # bomb.log shows how exact the count is.
     if ($bombAt -and $data.round.bomb -eq 'exploded') {
-        $late = 40 - ([DateTime]::Now - $bombAt).TotalSeconds
-        Add-Content "$PSScriptRoot\bomb.log" ('{0:yyyy-MM-dd HH:mm:ss} plant message late by {1:0.0} s' -f [DateTime]::Now, $late)
+        Add-Content "$PSScriptRoot\bomb.log" ('{0:yyyy-MM-dd HH:mm:ss} exploded {1:0.0} s after the plant message, which was {2:0.0} s old' -f [DateTime]::Now, ([DateTime]::Now - $bombAt).TotalSeconds, $bombLag)
     }
     if ($data.round.bomb -ne 'planted') { $script:bombAt = $null }
-    elseif ($cs.round -and $cs.round.bomb -ne 'planted' -and ([DateTime]::Now - $csAt).TotalSeconds -lt 15) { $script:bombAt = [DateTime]::Now }
+    elseif ($cs.round -and $cs.round.bomb -ne 'planted' -and ([DateTime]::Now - $csAt).TotalSeconds -lt 15) { $script:bombAt = [DateTime]::Now; $script:bombLag = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() / 1000 - $data.provider.timestamp }
     $script:cs = $data; $script:csAt = [DateTime]::Now
 }
 function Update-Claude($e) {
@@ -237,12 +237,19 @@ function Get-View([string]$name) {
                 if ($bomb) {
                     $end = 247
                     if ($cs.round.bomb -eq 'planted' -and $bombAt) {
-                        $sec = [math]::Max(0, [int][math]::Ceiling(39 - ([DateTime]::Now - $bombAt).TotalSeconds))
-                        $bomb = "BOMB ~${sec}s", $(if ($sec -le 10) { $red } else { $amber })  # 10 s: a defuse without a kit
-                        $end = 135 + [int](112 * $sec / 39)
+                        # A defuse takes 10 s, or 5 s with a kit.
+                        $left = [math]::Max(0, $fuse - ([DateTime]::Now - $bombAt).TotalSeconds)
+                        $can = if ($left -gt 10) { 'DEFUSE OK'; $green } elseif ($left -gt 5) { 'KIT ONLY'; $amber } else { 'TOO LATE'; $red }
+                        $sec = [math]::Ceiling($left)  # whole seconds: one redraw each second, or the bar flickers
+                        $bomb = "BOMB ${sec}s $($can[0])", $can[1]
+                        $end = 16 + [int](231 * $sec / $fuse)
                     }
-                    $items = @((Box 16 168 135 191 $bomb[1]), (T 24 168 $bomb[0] 12 $dark))
-                    if ($end -gt 135) { $items = @(Box 16 168 $end 191 $bomb[1]) + $items[1] }
+                    # The bar runs out under the text: dark letters on the bar, white letters beside it.
+                    $on = [math]::Min($bomb[0].Length, [math]::Max(0, [int][math]::Floor(($end - 23) / 12)))
+                    $items = @(Box 16 168 247 191 $line)
+                    if ($end -gt 16) { $items += Box 16 168 $end 191 $bomb[1] }
+                    if ($on) { $items += T 24 168 $bomb[0].Substring(0, $on) 12 $dark }
+                    if ($on -lt $bomb[0].Length) { $items += T (24 + 12 * $on) 168 $bomb[0].Substring($on) 12 $white }
                 }
                 $blocks += Block 'bomb' '16,168,247,191' $items
             } else { $blocks += Block 'map' '16,14,255,191' @(T 16 80 'Not in a match' 12 $gray) }
